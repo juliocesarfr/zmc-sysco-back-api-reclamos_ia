@@ -494,3 +494,17 @@ class InformeCompletoResponse(BaseModel):
     propuesta_conciliacion: str | None = None
     resolucion: str | None = None
     informe_texto: str = ""
+
+
+
+class AbrirAtencionResponse(InformeCompletoResponse):
+    """Todo lo necesario para abrir un reclamo en UNA petición (ver
+    GET /reclamos/{codreclamo}/atencion): el informe completo (como
+    GET /reclamos/{codreclamo}/informe) más sus evidencias."""
+    # "existente": el backend ya tenía la atención; "creado": se buscó el
+    # reclamo en SYSCO y se creó su informe en esta misma petición.
+    estado: str
+    # Detalle crudo de SYSCO (solo cuando se creó; si ya existía no se consulta).
+    datos: dict | None = None
+    # Mismo formato que GET /reclamos/{codreclamo}/evidencias.
+    evidencias: dict | None = None

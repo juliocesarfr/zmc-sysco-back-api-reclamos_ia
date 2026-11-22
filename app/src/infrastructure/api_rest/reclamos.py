@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 from app.src.application.usecase.pasos.clasificador_rapido import clasificar_rapido
 from app.src.infrastructure.api_rest.schemas.investigacion import (
+    AbrirAtencionResponse,
     BuscarReclamoResponse, InformeMetadata, ReclamoSchema,
     InformeCompletoResponse, ObjetivoInvestigacionSchema,
     ResumenMedio, AnalisisMedioSchema, ProblemaNormadoSchema, ProblemaInforme,
@@ -25,6 +26,7 @@ from app.src.infrastructure.adapters.http_client import EmapaSinDatosError
 from app.src.application.services.informe.informe_store import informe_store, ReclamoEnAtencionError
 from app.src.application.services.informe.render import construir_texto_informe
 from app.src.application.services.informe.sustentacion import construir_sustentacion
+from app.src.application.services.informe.evidencias import construir_evidencias
 from app.src.application.services.informe.informe_service import (
     buscar_y_crear_informe_o_lanzar, crear_informe_desde_datos,
     rehidratar_informe_desde_sysco,
@@ -437,6 +439,74 @@ async def listar_reclamos_en_memoria() -> ReclamosEnMemoriaResponse:
     )
 
 
+@router.get("/{codreclamo}/atencion", response_model=AbrirAtencionResponse)
+async def abrir_atencion(
+    codreclamo: str,
+    codcliente: str | None = Query(
+        None, description="Código de cliente. Solo hace falta si el backend aún no tiene la atención.",
+    ),
+    codsede: str = Query("001"),
+    codsuc: str = Query("001"),
+    sesion_id: str | None = Query(
+        None, description="Id de la pestaña del frontend (dueño de la atención si se crea aquí).",
+    ),
+    creado_por: str | None = Query(None, description="Usuario que inicia la atención."),
+    token: str = Depends(requerir_token_emapa),
+) -> AbrirAtencionResponse:
+    """
+    Abre un reclamo en UNA sola petición (cada viaje al servidor cuesta; antes
+    eran tres: /informe, la búsqueda en SYSCO y /evidencias):
+
+    - Si el backend ya tiene su atención, la devuelve tal cual ("existente"),
+      sin consultar SYSCO ni comprobar el dueño: es lectura, como /informe.
+    - Si no, busca el reclamo en SYSCO y crea su informe ("creado"), igual que
+      GET /reclamo/{codsede}/{codsuc}/{codreclamo}/{codcliente}. No investiga:
+      eso lo inicia el analista.
+
+    En ambos casos incluye las evidencias. 404 si el reclamo no existe en SYSCO
+    (o falta ``codcliente`` para buscarlo); 409 si otra sesión lo creó a la vez.
+    """
+    t_inicio = time.perf_counter()
+    informe = informe_store.obtener(codreclamo)
+    datos = None
+    estado = "existente"
+    if informe is None:
+        if not codcliente:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"No hay una atención en curso para el reclamo {codreclamo} y falta el "
+                    "código de cliente para buscarlo en SYSCO."
+                ),
+            )
+        try:
+            datos = await run_in_threadpool(
+                EmapaHttpAdapter().buscar_reclamo, codsede, codsuc, codreclamo, codcliente,
+            )
+        except EmapaSinDatosError:
+            raise HTTPException(
+                status_code=404,
+                detail="No se encontró el reclamo en SYSCO. Verifica el código de reclamo y de cliente.",
+            )
+        try:
+            informe = crear_informe_desde_datos(
+                datos, codreclamo, codcliente, token, sesion_id, creado_por,
+            )
+        except ReclamoEnAtencionError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        estado = "creado"
+
+    completo = _informe_completo(codreclamo, informe)
+    logger.info("[API /atencion] reclamo=%s | estado=%s | tiempo=%.2fs",
+                codreclamo, estado, time.perf_counter() - t_inicio)
+    return AbrirAtencionResponse(
+        **completo.model_dump(),
+        estado=estado,
+        datos=datos,
+        evidencias=construir_evidencias(informe),
+    )
+
+
 @router.get("/{codreclamo}/informe", response_model=InformeCompletoResponse)
 async def obtener_informe_completo(codreclamo: str) -> InformeCompletoResponse:
     """
@@ -453,7 +523,11 @@ async def obtener_informe_completo(codreclamo: str) -> InformeCompletoResponse:
             status_code=404,
             detail=f"No hay un informe en curso para el reclamo {codreclamo}.",
         )
+    return _informe_completo(codreclamo, informe)
 
+
+def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
+    """Estado completo del informe para el frontend (GET /informe y /atencion)."""
     resumenes = [
         ResumenMedio(
             medio_id=b.medio_id,
