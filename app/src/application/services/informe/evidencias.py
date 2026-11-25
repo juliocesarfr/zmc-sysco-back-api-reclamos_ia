@@ -119,7 +119,7 @@ def construir_serie(informe: InformeAtencion) -> list[dict]:
             "lectura_anterior": ant, "lectura_actual": act, "consumo_medido": consumo,
             "fecha_lectura": _fecha_corta(r.get("fechalecturault")),
             "estado_lectura": r.get("estadolectura_texto") or r.get("desestadolectura"),
-            "nromed": r.get("nromed"),
+            "nromed": str(r.get("nromed") or "").strip() or None,
         })
 
     for r in _entidad(informe, "record_facturacion").get("registros") or []:
@@ -156,6 +156,7 @@ def construir_serie(informe: InformeAtencion) -> list[dict]:
             "lectura_actual": f.get("lectura_actual"),
             "fecha_lectura": f.get("fecha_lectura"),
             "estado_lectura": f.get("estado_lectura"),
+            "nromed": f.get("nromed"),
             "refacturado": f.get("refacturado", False),
             "importe_rebaja": f.get("importe_rebaja"),
             "fecha_rebaja": f.get("fecha_rebaja"),

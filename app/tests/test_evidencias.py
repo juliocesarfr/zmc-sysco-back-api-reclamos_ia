@@ -140,6 +140,8 @@ class TestFotos(unittest.TestCase):
             {"pathimage": "RECLA-INGRE-IMG-001-001-7053-886204.pdf", "tiporecepcionimages": "RECLA-INGRE-IMG", "fechareg": "2026-10-01 12:23:00", "img64": base64.b64encode(b"%PDF-1.4 " + b"x" * 300).decode()},
             {"pathimage": "LECT-001-001-7053-847877.jpg", "observacion": "LECTURAS 2026 09", "fechareg": "2026-09-19 08:23:11", "img64": jpeg((250, 250, 0))},
             {"pathimage": "RECLA-INGRE-IMG-001-001-7053-830679.pdf", "tiporecepcionimages": "RECLA-INGRE-IMG", "fechareg": "2026-09-19 12:44:24", "img64": base64.b64encode(b"%PDF-1.4 otro" + b"y" * 300).decode()},
+            {"pathimage": "RECLA-INGRE-IMG-001-001-7053-900000.jpg", "tiporecepcionimages": "RECLA-INGRE-IMG", "observacion": "LECTURAS 2026 09", "fechareg": "2026-10-14 11:00:00", "img64": jpeg((200, 200, 200))},
+            {"pathimage": "RECLA-REATENSION-IMG-001-001-7053-900001.pdf", "tiporecepcionimages": "RECLA-REATENSION-IMG", "fechareg": "2026-10-14 12:00:00", "img64": base64.b64encode(b"%PDF-1.4 inspeccion" + b"z" * 300).decode()},
         ]
 
     def test_clasificar(self):
@@ -159,11 +161,14 @@ class TestFotos(unittest.TestCase):
             d.side_effect = lambda *a, **k: date(*a, **k)
             res = FotosEvidenciaService(api).obtener(informe_ejemplo(), "001", "7053")
         cats = [f["categoria"] for f in res["fotos"]]
-        self.assertEqual(cats, ["lectura", "inspeccion", "inspeccion", "formulario"])
+        self.assertEqual(cats, ["lectura", "inspeccion", "inspeccion"])
+        self.assertTrue(all(f["mime"].startswith("image/") for f in res["fotos"]))
         self.assertEqual(res["fotos"][0]["periodo"], "Set 2026")
         self.assertEqual(res["omitidas"]["firma"], 1)
         self.assertEqual(res["omitidas"]["repetida"], 1)
-        self.assertGreaterEqual(res["omitidas"]["fuera_de_periodo"], 2)   # lectura de octubre + formulario anterior
+        self.assertEqual(res["omitidas"]["fuera_de_periodo"], 1)  # Lectura de octubre.
+        self.assertEqual(res["omitidas"]["formulario"], 3)
+        self.assertEqual(res["omitidas"]["no_es_imagen"], 1)
         foto = res["fotos"][1]
         self.assertEqual(max(foto["ancho"], foto["alto"]), 1600)
         self.assertEqual(foto["titulo"], "Foto 1 de la inspección")

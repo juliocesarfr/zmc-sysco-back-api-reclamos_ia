@@ -7,11 +7,11 @@ web (servicio ftp/generico/download/read, con el contenido en base64):
                                                  (observación "LECTURAS 2026 09")
   RECLA-REATENSION-IMG-...jpg                    fotos de la inspección del reclamo
   RECLA-REATENSION-FIRMA-...jpg                  firma del usuario (NO se usa)
-  RECLA-INGRE-IMG-...pdf                         formulario de ingreso del reclamo
+  RECLA-INGRE-IMG-...pdf                         formulario de ingreso (NO se usa)
 
 Este servicio pide solo los rangos de fechas necesarios (el día de la lectura
 del mes reclamado y desde la recepción del reclamo hasta hoy), clasifica,
-descarta firmas y copias repetidas (SYSCO repite las fotos de una inspección),
+descarta documentos, firmas y copias repetidas (SYSCO repite las fotos de una inspección),
 reduce las imágenes a un tamaño apto para la pantalla y el Word y guarda el
 resultado en memoria unos minutos para no repetir la consulta (≈20 s).
 """
@@ -73,10 +73,10 @@ def clasificar(item: dict) -> str:
     tipo = str(item.get("tiporecepcionimages") or "").upper()
     if "FIRMA" in nombre or "FIRMA" in tipo:
         return "firma"
-    if nombre.startswith("LECT-") or _RE_LECTURA.search(str(item.get("observacion") or "")):
-        return "lectura"
     if "RECLA-INGRE" in nombre or "RECLA-INGRE" in tipo:
         return "formulario"
+    if nombre.startswith("LECT-") or _RE_LECTURA.search(str(item.get("observacion") or "")):
+        return "lectura"
     if "RECLA-" in nombre or "RECLA-" in tipo or "INSPEC" in nombre or "INSPEC" in tipo:
         return "inspeccion"
     return "otra"
@@ -185,13 +185,16 @@ class FotosEvidenciaService:
 
         vistos: set[str] = set()
         fotos: list[dict] = []
-        omitidas = {"firma": 0, "repetida": 0, "fuera_de_periodo": 0, "sin_contenido": 0}
+        omitidas = {
+            "firma": 0, "formulario": 0, "no_es_imagen": 0,
+            "repetida": 0, "fuera_de_periodo": 0, "sin_contenido": 0,
+        }
         conteo = {"lectura": {}, "inspeccion": 0}
         # Más reciente primero, como lo devuelve SYSCO; se ordena al final.
         for item in crudos:
             categoria = clasificar(item)
-            if categoria == "firma":
-                omitidas["firma"] += 1
+            if categoria in ("firma", "formulario"):
+                omitidas[categoria] += 1
                 continue
             fechareg = str(item.get("fechareg") or "")
             freg = _fecha(fechareg)
@@ -199,7 +202,7 @@ class FotosEvidenciaService:
             if categoria == "lectura" and periodo not in reclamados:
                 omitidas["fuera_de_periodo"] += 1
                 continue
-            if categoria in ("inspeccion", "formulario", "otra") and recepcion and freg and freg < recepcion:
+            if categoria != "lectura" and recepcion and freg and freg < recepcion:
                 omitidas["fuera_de_periodo"] += 1
                 continue
             if categoria == "lectura" and conteo["lectura"].get(periodo, 0) >= MAX_LECTURA_POR_MES:
@@ -211,15 +214,16 @@ class FotosEvidenciaService:
             if not binario or not mime:
                 omitidas["sin_contenido"] += 1
                 continue
+            if not mime.startswith("image/"):
+                omitidas["no_es_imagen"] += 1
+                continue
             huella = hashlib.sha1(binario).hexdigest()
             if huella in vistos:
                 omitidas["repetida"] += 1
                 continue
             vistos.add(huella)
 
-            ancho = alto = None
-            if mime != "application/pdf":
-                binario, mime, ancho, alto = preparar_imagen(binario)
+            binario, mime, ancho, alto = preparar_imagen(binario)
             if categoria == "lectura":
                 conteo["lectura"][periodo] = conteo["lectura"].get(periodo, 0) + 1
             elif categoria == "inspeccion":
@@ -239,7 +243,7 @@ class FotosEvidenciaService:
                 "base64": base64.b64encode(binario).decode("ascii"),
             })
 
-        orden = {"lectura": 0, "inspeccion": 1, "formulario": 2, "otra": 3}
+        orden = {"lectura": 0, "inspeccion": 1, "otra": 2}
         fotos.sort(key=lambda f: (orden[f["categoria"]], f["fecha"] or ""))
         n = 0
         for f in fotos:
@@ -255,7 +259,6 @@ class FotosEvidenciaService:
             "resumen": {
                 "lectura": sum(1 for f in fotos if f["categoria"] == "lectura"),
                 "inspeccion": sum(1 for f in fotos if f["categoria"] == "inspeccion"),
-                "formulario": sum(1 for f in fotos if f["categoria"] == "formulario"),
                 "otra": sum(1 for f in fotos if f["categoria"] == "otra"),
             },
             "tiempo_s": round(time.perf_counter() - t0, 1),
@@ -272,8 +275,6 @@ class FotosEvidenciaService:
     def _titulo(categoria: str, periodo, item: dict) -> str:
         if categoria == "lectura" and periodo:
             return f"Foto del medidor · lectura de {MES_ABREV[periodo[1] - 1]} {periodo[0]}"
-        if categoria == "formulario":
-            return "Formulario del reclamo"
         if categoria == "inspeccion":
             return "Foto de la inspección"
         return str(item.get("tiporecepcionimages") or "Archivo del cliente")

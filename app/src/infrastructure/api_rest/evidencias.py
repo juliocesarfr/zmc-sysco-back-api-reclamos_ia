@@ -53,8 +53,8 @@ async def obtener_fotos_evidencia(
     refrescar: bool = Query(False, description="Ignorar la copia en memoria y volver a consultar SYSCO"),
     token: str = Depends(requerir_token_emapa),
 ) -> FotosEvidenciaResponse:
-    """Fotos del medidor del mes reclamado, fotos de la inspección y formulario
-    del reclamo. Sin firmas ni copias repetidas, reducidas a 1600 px."""
+    """Fotos de lectura e inspección desde SYSCO, reducidas a 1600 px.
+    Se excluyen formularios, documentos, firmas y copias repetidas."""
     informe = _informe_o_404(codreclamo)
     suministro = codcliente or informe.suministro
 
