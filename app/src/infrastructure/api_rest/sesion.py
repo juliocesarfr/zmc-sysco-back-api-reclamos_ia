@@ -17,6 +17,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import time
 
 import httpx
@@ -46,19 +47,43 @@ def _token_del_header(request: Request) -> str | None:
     return token or None
 
 
-def _exp_del_jwt(token: str) -> float | None:
-    """``exp`` del JWT (sin verificar la firma: eso lo hace SYSCO). None si el
-    token no tiene forma de JWT o no trae ``exp``."""
+def _payload_del_jwt(token: str) -> dict | None:
+    """Decodifica datos; la autenticidad se valida con SYSCO antes de usarlos."""
     partes = token.split(".")
     if len(partes) != 3:
         return None
     try:
         relleno = partes[1] + "=" * (-len(partes[1]) % 4)
         payload = json.loads(base64.urlsafe_b64decode(relleno))
-        exp = payload.get("exp")
-        return float(exp) if exp is not None else None
-    except Exception:
+        return payload if isinstance(payload, dict) else None
+    except (ValueError, TypeError):
         return None
+
+
+def _exp_del_jwt(token: str) -> float | None:
+    payload = _payload_del_jwt(token)
+    exp = payload.get("exp") if payload else None
+    try:
+        valor = float(exp) if exp is not None and not isinstance(exp, bool) else None
+        return valor if valor is not None and math.isfinite(valor) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def identidad_del_token_verificado(token: str) -> tuple[str | None, str | None]:
+    """Devuelve (empresa, codusu) DESPUÉS de requerir_sesion_emapa.
+
+    SYSCO usa un sub común entre cuentas, por lo que no sirve como identidad.
+    No hay fallback a sub, jti, nombre visible ni datos enviados por headers.
+    Los códigos conservan mayúsculas y ceros iniciales para comparar exactamente.
+    """
+    payload = _payload_del_jwt(token) or {}
+    def codigo(campo: str) -> str | None:
+        valor = payload.get(campo)
+        if not isinstance(valor, str) or not valor.strip() or ":" in valor:
+            return None
+        return valor.strip()
+    return codigo("codemp"), codigo("codusu")
 
 
 async def _sysco_acepta(token: str) -> bool:

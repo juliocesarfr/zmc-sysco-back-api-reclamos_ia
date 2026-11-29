@@ -30,21 +30,600 @@ NDJSON — ver [sección 6](#6-endpoints-con-streaming-ndjson)).
 
 ## 2. Autenticación y sesión
 
-Tres piezas de contexto controlan cada petición. Ninguna es un login del
-usuario final: son configuración por-petición.
+La sesión SYSCO autentica al usuario. La selección de inferencia pertenece a
+una configuración central persistente, compartida por todas las sesiones.
 
 | Header / parámetro | Para qué sirve | Obligatorio |
 |---|---|---|
 | `Authorization: Bearer <token-emapa>` | Token del sistema EMAPA con el que el backend consulta reclamos, tarjetas de lectura, etc. | **Sí**, en todos los endpoints de `/reclamos`, `/investigacion`, `/conciliacion`, `/resolucion`, `/normativa` y `/modelos`. Debe ser un JWT vigente que SYSCO acepte (se verifica con `seleccionar-sistema` y se cachea 15 min); si no, `401`. Sin sesión no se expone nada de la memoria de reclamos. Se desactiva con `EMAPA_VERIFICAR_SESION=false` (solo desarrollo). |
-| `X-LLM-Provider` | Proveedor de inferencia a usar (`local`, `openrouter`, `openai`, `gemini`). Ver `GET /modelos/proveedores`. | No — si no llega, se infiere del id del modelo. |
-| `X-LLM-Api-Key` | API key del proveedor externo elegido. El backend nunca expone sus propias keys; el frontend manda la del usuario. | No — hay un fallback de key en el servidor para desarrollo. |
+| `X-LLM-Provider` / `X-LLM-Api-Key` | Headers legados, ignorados: no cambian la selección ni la credencial central. | No. |
+| `modelo` (cuerpo, query o formulario de generación) | Campo legado que no sustituye el modelo central. Proxy resuelve sus propios modelos. | No. |
 | `sesion_id` (query param en `GET /reclamos/reclamo/...`) | Identificador de la pestaña/sesión del frontend que abre el reclamo (ver [sección 3](#3-ciclo-de-vida-del-informe-en-memoria)). | No, pero sin él no hay protección contra doble atención simultánea. |
 
-El token de EMAPA se guarda en el backend asociado al `codreclamo` cuando se
-llama a `GET /reclamos/reclamo/...`. Todos los pasos posteriores del flujo
-(investigación, conciliación, resolución) pueden omitir el header
-`Authorization` y el backend recupera el token guardado — pero solo si el
-informe de ese reclamo sigue en memoria (ver sección siguiente).
+Todas las peticiones protegidas requieren Authorization, también las de
+generación. El token asociado al reclamo no sustituye la autenticación HTTP.
+
+### 2.1 Administración central de inferencia
+
+| Método | Ruta | Acceso y resultado |
+|---|---|---|
+| GET | `/sesion/me` | Sesión válida; devuelve `usuario_id`, `empresa_id` y `permisos`. |
+| GET | `/inferencia/configuracion` | Sesión válida; selección vigente sin credenciales. |
+| GET | `/admin/inferencia` | Permiso `administrar_inferencia`; misma vista administrativa segura. |
+| POST | `/admin/inferencia/validar-credencial` | Permiso `administrar_inferencia`; comprueba una credencial sin guardar ni activar cambios. |
+| GET | `/admin/inferencia/proveedores` | Permiso `administrar_inferencia`; lista conexiones guardadas sin claves. |
+| GET | `/admin/inferencia/proveedores/{id}` | Permiso `administrar_inferencia`; consulta la conexión de un proveedor. |
+| PUT | `/admin/inferencia/proveedores/{id}` | Permiso `administrar_inferencia`; valida y guarda una conexión sin cambiar la selección global. |
+| PUT | `/admin/inferencia` | Permiso `administrar_inferencia`; establece proveedor y modelo usando su conexión guardada. |
+
+El servidor concede `administrar_inferencia` únicamente a las cuentas de
+`YUMI_INFERENCIA_ADMINISTRADORES`, en formato `empresa:codusu` separado por
+comas. La configuración inicial autorizada es `001:JUANPI`; el valor
+predeterminado del código es vacío (nadie autorizado).
+
+Después de validar el token con SYSCO, la identidad se obtiene de `codemp`
+y `codusu`. Ambos códigos se comparan exactamente, conservando mayúsculas
+y ceros iniciales. No hay fallback a `sub` (SYSCO lo comparte entre cuentas),
+`jti`, nombre visible, roles, headers ni campos del formulario. Si falta
+alguno de los códigos, la sesión no recibe el permiso administrativo.
+Con `EMAPA_VERIFICAR_SESION=false` tampoco se conceden estos permisos.
+
+Ejemplo de `GET /sesion/me` para la cuenta autorizada:
+
+```json
+{"usuario_id":"JUANPI","empresa_id":"001","permisos":["administrar_inferencia"]}
+```
+
+CESAR en la misma empresa, o JUANPI en otra empresa, reciben `permisos: []`
+y 403 en las operaciones administrativas. Siguen pudiendo consultar la
+selección vigente y generar informes con ella. La lista solo se modifica
+en el servidor y se carga al arrancar; cambiarla requiere reiniciar.
+El proveedor y modelo centrales siguen cambiándose sin reinicio mediante
+`PUT /admin/inferencia`. Las publicaciones registran un autor con ámbito
+de empresa, por ejemplo `actualizado_por: "001:JUANPI"`.
+
+#### Guardar conexión y establecer proveedor
+
+Primero se guarda la conexión, sin modelo ni cambios en la selección global.
+Ejemplo: `PUT /admin/inferencia/proveedores/openrouter`:
+
+```json
+{
+  "api_key": "<clave-del-proveedor>",
+  "parametros_proveedor": {},
+  "version_esperada": 0
+}
+```
+
+El backend valida la conexión, cifra la clave y devuelve `proveedor_id`,
+`credencial_configurada`, `parametros_proveedor`, `version`,
+`actualizado_por` y `actualizado_en`. No devuelve la clave ni su cifrado.
+El autor y la fecha proceden del servidor. `GET` de esa ruta devuelve 404
+si aún no existe conexión; `GET /admin/inferencia/proveedores` lista solo
+las guardadas.
+
+`version_esperada: 0` crea una conexión; para actualizarla se envía su propia
+`version`. Omitir `api_key` o enviarla como null conserva la clave de ese
+proveedor; una cadena vacía se rechaza. Los parámetros omitidos o null se
+conservan; un objeto explícito los reemplaza completos. Los parámetros
+admitidos son no secretos y se validan mediante una lista explícita.
+Nunca se acepta una URL de validación del cliente ni se hereda otra conexión.
+
+Después, `PUT /admin/inferencia` establece la selección compartida:
+
+```json
+{
+  "proveedor": "openrouter",
+  "modelo": "openai/gpt-4o-mini",
+  "version_esperada": 0
+}
+```
+
+Esta solicitud solo acepta proveedor, modelo y revisión global. La conexión
+externa ya debe estar guardada; si falta, devuelve 409. No acepta `api_key`
+ni `parametros_proveedor`, no modifica conexiones y no repite la validación
+remota al establecer. Una respuesta exitosa contiene:
+
+```json
+{
+  "proveedor": "openrouter",
+  "modelo": "openai/gpt-4o-mini",
+  "credencial_configurada": true,
+  "version": 1,
+  "version_proveedor": 1,
+  "actualizado_por": "<identidad-validada>",
+  "actualizado_en": "2026-11-28T15:00:00Z",
+  "parametros_proveedor": {}
+}
+```
+
+Las revisiones global y del proveedor son independientes. Guardar una
+conexión no incrementa la revisión global ni cambia el proveedor/modelo
+seleccionado. Si se actualiza una conexión que está en uso, las nuevas
+peticiones usan esa conexión actualizada; las ya iniciadas conservan su copia.
+`parametros_proveedor` y `version_proveedor` de la respuesta global son
+datos derivados de la conexión actual, no una copia histórica.
+Proxy y Local devuelven `version_proveedor: null`.
+
+Los modelos externos se validan estructuralmente; el descubrimiento es una
+operación separada. Solo el resultado de credencial `valida` permite guardar
+una conexión. No se ejecuta inferencia ni se garantiza saldo, cuota o acceso
+al modelo.
+
+#### Validación independiente de credenciales
+
+Solicitud a `POST /admin/inferencia/validar-credencial`:
+
+```json
+{
+  "proveedor": "openrouter",
+  "api_key": "<clave-del-proveedor>",
+  "parametros_proveedor": {},
+  "version_esperada": 0
+}
+```
+
+No requiere un modelo. `api_key` es opcional únicamente para reutilizar la
+credencial guardada del mismo proveedor; una cadena vacía se rechaza y nunca
+se recurre al entorno. `version_esperada` es opcional en esta operación y
+corresponde a la revisión de ese proveedor, no a la selección global.
+Sigue siendo obligatoria al guardar una conexión o establecer la selección.
+
+La comprobación devuelve HTTP 200 con un resultado seguro:
+
+```json
+{
+  "proveedor": "openrouter",
+  "estado": "valida",
+  "alcance": "autenticacion",
+  "mensaje": "OpenRouter reconoció la credencial. No se ha comprobado el modelo ni el saldo disponible."
+}
+```
+
+Estados: `valida`, `rechazada`, `permisos_insuficientes` y
+`no_comprobada`. Un timeout, límite de uso, servicio caído, respuesta
+inesperada o falta de estrategia se representa como `no_comprobada`;
+no significa que la clave sea inválida. Un 403 del proveedor corresponde a una
+restricción de la operación de comprobación: no garantiza que se hayan
+determinado los permisos de inferencia.
+
+Los alcances son `autenticacion` y `acceso_servicio`. Este último confirma
+acceso de lectura al servicio/recurso comprobado, no una generación exitosa.
+El resultado no se persiste como garantía permanente y el backend vuelve a
+validar la credencial efectiva al guardar la conexión. No existe un campo del cliente
+que permita saltarse esa comprobación.
+
+| Proveedor | Operación de comprobación | Alcance |
+|---|---|---|
+| OpenRouter | `GET https://openrouter.ai/api/v1/key` | Autenticación; rechaza claves identificadas como de administración. |
+| Cloudflare | Verificación del tipo de token y lectura de `/accounts/{account_id}/ai/finetunes` | Acceso de lectura a Workers AI de la cuenta configurada. |
+| Groq | `GET https://api.groq.com/openai/v1/files` | Autenticación mediante una operación de solo lectura. |
+| Mistral | `GET https://api.mistral.ai/v1/files?page_size=1` | Autenticación mediante una operación de solo lectura. |
+| Gemini | `GET https://generativelanguage.googleapis.com/v1beta/files?pageSize=1` | Autenticación mediante `x-goog-api-key`. |
+| DeepSeek | `GET https://api.deepseek.com/user/balance` | Autenticación; avisa si el proveedor indica saldo insuficiente. |
+| SiliconFlow | `GET https://api.siliconflow.cn/v1/user/info` | Autenticación; si el endpoint no está disponible, devuelve `no_comprobada`. |
+| Cerebras | `GET https://api.cerebras.ai/v1/files?limit=1` | Autenticación mediante una operación de solo lectura. |
+| GitHub Models | `GET https://api.github.com/user` | Reconocimiento del token por GitHub; no comprueba permisos de Models. |
+| OpenCode Zen / Plugsky | Sin estrategia independiente implementada | `no_comprobada`; no se permite guardar sus conexiones hasta incorporar esa estrategia. |
+
+Las consultas de archivos solo comprueban la respuesta autenticada: no
+descargan contenido, crean archivos ni guardan/devuelven sus metadatos.
+Ninguna estrategia llama al catálogo para inferir la validez de la clave.
+No se generan tokens de inferencia para comprobar credenciales. Proxy y Local
+no utilizan este validador; el Proxy utiliza las conexiones guardadas.
+
+Referencias oficiales: [OpenRouter](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key),
+[Groq](https://console.groq.com/docs/api-reference),
+[Mistral](https://docs.mistral.ai/api/endpoint/files),
+[Gemini](https://ai.google.dev/api/files),
+[DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/),
+[SiliconFlow](https://siliconflow.readme.io/reference/user-info),
+[Cerebras](https://inference-docs.cerebras.ai/api-reference/file/list-files) y
+[GitHub](https://docs.github.com/en/rest/users/users#get-the-authenticated-user).
+
+#### Parámetros de Cloudflare
+
+Se admiten API Tokens de usuario y de cuenta. No se admite la Global API Key
+con email. El `account_id` es obligatorio, con 32 caracteres hexadecimales;
+`tipo_token` admite `usuario` (predeterminado) o `cuenta`.
+
+Guardar con `PUT /admin/inferencia/proveedores/cloudflare`:
+
+```json
+{
+  "api_key": "<api-token-cloudflare>",
+  "parametros_proveedor": {
+    "account_id": "<account-id-de-32-caracteres-hexadecimales>",
+    "tipo_token": "usuario"
+  },
+  "version_esperada": 0
+}
+```
+
+La validación usa `GET /client/v4/user/tokens/verify` para tokens de usuario
+y `GET /client/v4/accounts/{account_id}/tokens/verify` para tokens de cuenta.
+Después comprueba el acceso de lectura a Workers AI en esa cuenta, sin listar
+modelos ni ejecutar inferencia. Las llamadas de inferencia y descubrimiento
+usan ese mismo Account ID; no sustituyen sus valores por los del `.env`.
+
+Referencias: [token de usuario](https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/),
+[token de cuenta](https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/verify/) y
+[lectura de Workers AI](https://developers.cloudflare.com/api/resources/ai/subresources/finetunes/methods/list/).
+
+`GET /modelos/proveedores` incluye, por proveedor:
+`validacion_credencial_disponible`, `motivo_validacion_no_disponible`,
+`parametros_requeridos`, `parametros_predeterminados` y `opciones_parametros`.
+El frontend puede utilizarlos para pedir los campos adecuados.
+
+La bandeja usa `GET /modelos/proveedor/{id}`: clave y parámetros se obtienen
+de la conexión guardada de ese proveedor, esté o no seleccionado globalmente.
+Sin conexión no se llama al catálogo público ni se recurre al entorno.
+La respuesta incluye `version_proveedor`; si falla, `descubierto: false`,
+lista vacía, `error` seguro y `codigo_error`:
+`configuracion_requerida`, `configuracion_invalida`, `credencial_rechazada`,
+`permisos_insuficientes`, `limite_uso` o `proveedor_no_disponible`.
+Un fallo al descifrar devuelve 503. No se confunden los fallos temporales con
+credenciales rechazadas.
+
+`POST` en esa ruta se conserva como vista previa explícita de un borrador,
+sin guardarlo. Los datos omitidos se completan únicamente con la conexión
+del mismo proveedor; sin clave suministrada o guardada no se consulta.
+La bandeja del Proxy siempre usa `GET`, no el borrador.
+Los filtros conservan los modelos de chat gratuitos y de pago. La respuesta
+del catálogo nunca se utiliza para validar la credencial.
+
+#### Catálogo consultado para el selector
+
+El backend no fija un proveedor/modelo predeterminado para el formulario ni
+inserta `openai/gpt-4o-mini` u otras opciones manualmente. Cada opción de
+`/modelos/proveedor/{id}` procede de la consulta realizada a ese proveedor,
+después de adaptar los identificadores y aplicar los filtros de chat.
+Se incluyen modelos gratuitos y de pago. La selección publicada por el
+administrador sigue siendo la que utilizan las demás sesiones.
+
+`GET /modelos/proveedores` devuelve `modelos: []` para los proveedores
+externos. Sirve para seleccionar el proveedor y conocer sus requisitos;
+las opciones de modelo se solicitan aparte. Local conserva su lista de
+modelos instalados y Proxy no requiere seleccionar un modelo en este flujo.
+
+Cada modelo consultado contiene `id`, `nombre`, `gratuito` y `precios`.
+La gratuidad se representa así:
+
+- `true`: la respuesta aporta información explícita de gratuidad.
+- `false`: la respuesta aporta información explícita de precio/tier de pago.
+- `null`: no se puede determinar la gratuidad; no debe mostrarse como
+  gratuito ni de pago por defecto.
+
+Se eliminó el campo `predeterminado` de cada opción. El frontend debe conservar
+la selección publicada o permitir elegir una opción consultada, sin agregar
+el modelo vigente a la lista si no apareció en esa consulta. La configuración
+vigente puede mostrarse por separado.
+
+`descubierto: true` indica una consulta exitosa y puede acompañar una lista
+vacía si el proveedor no devolvió modelos compatibles. No garantiza acceso
+al modelo ni saldo o cuota. Si falla la consulta, se devuelve:
+
+```json
+{
+  "proveedor": "openrouter",
+  "modelos": [],
+  "descubierto": false,
+  "error": "No se pudo consultar el catálogo de modelos del proveedor."
+}
+```
+
+Los errores de conexión/parámetros también dejan la lista vacía. No se
+sustituye por referencias estáticas ni se modifica la configuración publicada.
+Las listas de settings se conservan para el combo Proxy. `GET /modelos` sigue
+siendo una referencia legada del combo y modelos locales, no una fuente de
+opciones para el selector administrativo de modelos externos.
+
+#### Precios de OpenRouter por millón de tokens
+
+Implementado inicialmente para OpenRouter. La misma consulta de catálogo
+aporta `pricing.prompt` y `pricing.completion` en USD por token; el backend
+los multiplica por 1 000 000 con Decimal y devuelve los importes como texto
+para conservar precisión. No se añaden llamadas externas para consultar precios
+ni se guardan tarifas en SQLite.
+
+Ejemplo ilustrativo de un modelo cuyo precio por token es `0.0000001` de
+entrada y `0.0000005` de salida:
+
+```json
+{
+  "id": "identificador-devuelto-por-openrouter",
+  "nombre": "Nombre devuelto por OpenRouter",
+  "gratuito": false,
+  "precios": {
+    "moneda": "USD",
+    "unidad_tokens": 1000000,
+    "entrada": "0.10",
+    "salida": "0.50",
+    "entrada_variable": false,
+    "salida_variable": false,
+    "tarifas_condicionales": false
+  }
+}
+```
+
+El frontend puede mostrar `Entrada: US$0.10 / millón` y
+`Salida: US$0.50 / millón`. Conservamos decimales adicionales cuando son
+necesarios; no se redondean importes pequeños a cero.
+
+- `precios: null`: no hay tarifas de entrada/salida utilizables, o el
+  proveedor todavía no tiene integración de precios.
+- Un componente `null` con su bandera `*_variable: false` significa
+  precio desconocido. Puede haber una tarifa conocida y otra desconocida.
+- OpenRouter usa `-1` para precios dinámicos: devolvemos el componente
+  `null` con `*_variable: true`. Debe mostrarse «Variable», nunca como
+  precio negativo ni gratuito.
+- Un precio cero conocido se devuelve como `"0.00"`.
+- `tarifas_condicionales: true` indica que el proveedor publicó `overrides`,
+  por ejemplo por longitud de contexto u horario. Los importes enviados son
+  las tarifas base, no el cálculo de una petición concreta.
+- Los cargos por petición, imágenes, herramientas y las tarifas de caché no
+  están sumados a entrada/salida. No se multiplican cargos por petición por
+  un millón. La gratuidad considera cargos adicionales y excepciones
+  publicadas, sin interpretar sus condiciones como importes.
+
+La visualización del frontend se implementa en su chat correspondiente. Los
+demás proveedores, Local y Proxy mantienen `precios: null` en esta entrega.
+Referencia: [objeto de precios de OpenRouter y excepciones condicionales](https://openrouter.ai/docs/guides/overview/models).
+
+#### Investigación de precios para los demás proveedores
+
+Revisión documental al **28 de noviembre de 2026**. No se ejecutaron peticiones
+de prueba a las APIs de inferencia ni se utilizaron credenciales reales.
+«No documentado» significa que no aparece en el esquema consultado; no prueba
+que el proveedor carezca de toda API de precios.
+
+| Proveedor | Qué publica la documentación | Siguiente implementación posible |
+|---|---|---|
+| Cerebras | `GET /v1/models` no documenta precios. `GET /public/v1/models?format=openrouter` sí devuelve `pricing.prompt/completion` por token en USD. El formato HuggingFace usa otra unidad: por millón. | Consultar el catálogo público con formato explícito y asociar por ID con los modelos elegibles. No mezclar unidades ni tomar una tarifa pública por un precio contratado. |
+| OpenCode | Los catálogos actuales `/inference/v1/models` y `/console/api/v1/models` incluyen `cost.text.input.price` y `cost.text.output.price` en USD por millón; también pueden tener caché y multiplicadores. | Adaptar los endpoints actuales y leer esos campos directamente, sin volver a multiplicar por un millón. Nuestra integración conserva por ahora la URL legada de Zen. |
+| Cloudflare Workers AI | Model Search admite `format=openrouter`, pero su esquema documenta los elementos como desconocidos. La página de precios sí publica equivalencias por modelo, unidades y facturación en neuronas. | Evaluar el formato marketplace y confirmar campos/unidades antes de normalizar. La documentación por sí sola no confirma precios en cada elemento de la respuesta que usamos actualmente. |
+| Groq | El ejemplo y esquema de `GET /openai/v1/models` no contienen precio. La página de modelos soportados publica tarifas de entrada/salida y casos con precio empresarial. | Haría falta una fuente adicional de tarifas, mantenida y asociada por ID; no atribuir gratuidad al nivel gratuito de una cuenta. |
+| Mistral | `GET /v1/models` no documenta precios. Hay una página de tarifas; `GET /v1/admin/usage` incluye catálogo de precios y moneda del informe mensual, pero requiere clave administrativa. | Integración adicional y con permisos separados; no exigir una clave administrativa para la inferencia ordinaria. El informe mensual no sustituye directamente el catálogo actual de modelos. |
+| Gemini | El recurso Model describe capacidades y límites, sin campos de precio. Las tarifas oficiales distinguen planes, modalidades, caché y batch. | Necesita una fuente adicional y reglas por modalidad/plan. Mantener desconocido cuando no se pueda obtener una tarifa aplicable. |
+| DeepSeek | `GET /models` documenta capacidades y límites, sin tarifas. La página de precios distingue entrada con/sin caché, salida y horarios. | Fuente adicional y representación de condiciones; no inventar una única tarifa exacta para todas las peticiones. |
+| SiliconFlow | El ejemplo de `GET /v1/models` no contiene tarifas. Sus notas de precios incluyen moneda CNY, caché y horarios. | Confirmar una fuente de precios actual; conservar moneda y unidad originales. No convertir CNY a USD sin una fuente explícita de cambio. |
+| Plugsky | El catálogo publica acceso y capacidades. La documentación declara planes de tarifa fija y ausencia de precio por token para el catálogo. | Mostrar «Por plan» en una integración futura; no dividir la cuota mensual para presentarla como tarifa oficial por millón. |
+| GitHub Models | GitHub documenta la retirada completa del servicio el 30 de julio de 2026, incluido catálogo e inferencia. Copilot es otro producto. | Revisar y retirar/reemplazar esta integración antes de incorporar precios. No usar tarifas de Copilot para GitHub Models. |
+
+Fuentes primarias por proveedor:
+
+- Cerebras: [catálogo público y formatos](https://inference-docs.cerebras.ai/api-reference/models/public-models),
+  [catálogo de inferencia](https://inference-docs.cerebras.ai/api-reference/models/list-models).
+- OpenCode: [Model list API, campos cost y unidades](https://opencode.ai/docs/console/api/models/).
+- Cloudflare: [Model Search y formato marketplace](https://developers.cloudflare.com/api/resources/ai/subresources/models/methods/list/),
+  [precios de Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+- Groq: [referencia de la API](https://console.groq.com/docs/api-reference),
+  [tarifas en modelos soportados](https://console.groq.com/docs/models).
+- Mistral: [esquema de modelos](https://docs.mistral.ai/api/endpoint/models),
+  [precios](https://docs.mistral.ai/inference/pricing),
+  [API administrativa de facturación](https://docs.mistral.ai/api/endpoint/beta/admin/billing).
+- Gemini: [recurso Model](https://ai.google.dev/api/models),
+  [tarifas oficiales](https://ai.google.dev/gemini-api/docs/pricing).
+- DeepSeek: [esquema de modelos](https://api-docs.deepseek.com/api/list-models/),
+  [tarifas y condiciones](https://api-docs.deepseek.com/quick_start/pricing/).
+- SiliconFlow: [esquema de modelos](https://api-docs.siliconflow.cn/docs/api/models-get),
+  [cambios de tarifas y servicio](https://docs.siliconflow.cn/docs/release-notes/overview).
+- Plugsky: [catálogo y explicación de facturación por plan](https://plugsky.com/models).
+- GitHub: [retirada oficial de GitHub Models](https://docs.github.com/en/github-models).
+
+Dos incidencias detectadas en las integraciones previas quedan pendientes de
+un cambio específico: el proveedor GitHub Models permanece registrado aunque
+el servicio fue retirado; y el validador de SiliconFlow sigue consultando
+`/user/info`, cuyo retiro fue anunciado para el 14 de agosto de 2026.
+El reconocimiento de un token por GitHub no demuestra que exista el servicio
+Models. En SiliconFlow no debe sustituirse la credencial de API por una
+cookie de consola para eludir la retirada. Estos adaptadores no se cambian
+como parte de la implementación de precios de OpenRouter.
+Fuente: [anuncio oficial de retirada de /user/info](https://docs.siliconflow.cn/docs/release-notes/overview?release=api-service-adjustment-userinfo-endpoint-deprecation).
+
+Seleccionar Proxy usa `{"proveedor":"proxy","modelo":null,"version_esperada":1}`.
+Exige un combo activo no vacío; si falta, devuelve 409 sin cambiar la selección
+global. Ejecuta las tarjetas de ese combo en su orden exacto, incluidos varios
+modelos del mismo proveedor. Ya no utiliza las listas de modelos de settings
+como respaldo ni lee API keys o Account ID del entorno.
+
+La selección global, el combo y las conexiones guardadas se leen en una sola
+transacción antes de generar. La copia se conserva durante toda la operación.
+Los parámetros de conexión que no permiten construir un adaptador se informan
+en el log sin exponer secretos y se omite ese proveedor; si no queda ninguna
+conexión utilizable, devuelve 503. Un fallo al recuperar o descifrar las
+conexiones también devuelve 503. Los fallos de generación pasan a la siguiente
+tarjeta; no cambian automáticamente el combo activo.
+Un proveedor concreto no cae automáticamente al combo.
+Local usa `proveedor: "local"`, modelo instalado y ninguna API key.
+
+Cada petición de generación toma una copia de la configuración central; el
+router la conserva durante todas sus llamadas, incluidos streams e hilos.
+Una publicación afecta a las peticiones posteriores; no modifica operaciones
+ya iniciadas ni informes existentes. Las consultas de configuración usan
+`Cache-Control: no-store`.
+
+Errores: 401 sin sesión; 403 sin permiso; 404 al consultar si no existe
+configuración; 409 si cambió la versión; 422 para una selección inválida;
+503 al generar sin configuración o si falta/no sirve la clave de cifrado.
+Al guardar una conexión, un resultado `rechazada` o `permisos_insuficientes`
+devuelve 422; `no_comprobada` devuelve 503. Ambos incluyen `detail` y
+`validacion` con proveedor, estado, alcance y mensaje, sin guardar cambios.
+La validación independiente devuelve esos estados dentro de HTTP 200; sus
+errores de sesión, permisos, versión o entrada conservan 401/403/409/422.
+Un rechazo de API key del proveedor devuelve 502, no un falso vencimiento
+de la sesión SYSCO.
+
+Los errores externos de generación, descubrimiento y validación dejan una línea
+`[LLM_DIAGNOSTICO]` en el log del backend con proveedor, operación, modelo,
+HTTP status, request ID y detalle del proveedor (`code`, `message` y
+`metadata` cuando existen). Se redactan claves, tokens y campos sensibles;
+no se registran los headers ni el cuerpo de la petición original. El detalle
+se limita a 8000 caracteres. La API y los streams conservan mensajes públicos
+saneados: ese diagnóstico no se devuelve al navegador. El log se produce en
+el próximo error; no permite recuperar respuestas originales de errores pasados.
+
+Las tablas viven en `volumes/yumi_db/inferencia.db`, dentro del volumen
+persistente existente; se puede cambiar con `YUMI_INFERENCIA_DB_PATH`.
+El esquema 3 separa `configuracion_inferencia` (selección global) de
+`configuraciones_proveedores` (conexiones independientes). El esquema 4 añade
+`proxy_combos`, `proxy_combo_items` y `configuracion_proxy`.
+Todos los repositorios comparten la conexión y las transacciones. Las lecturas
+para inferencia obtienen la selección y sus conexiones en una sola transacción;
+en modo Proxy incluyen también su combo y la lista ordenada de tarjetas.
+La migración al arrancar conserva la selección, revisión, autor y fecha
+anteriores, y mueve la clave cifrada y parámetros del proveedor externo a su
+propia fila. No importa automáticamente cuentas ni claves del entorno.
+Una configuración antigua de Cloudflare sin Account ID requiere guardar
+ese parámetro para volver a utilizarla. No se ejecutan migraciones desde
+los endpoints de administración.
+Las API keys se cifran con Fernet; `YUMI_INFERENCIA_CLAVE_CIFRADO` es un secreto
+de despliegue separado de SQLite. Debe conservarse entre reinicios y junto
+al respaldo operativo; perderla impide descifrar las credenciales existentes.
+No se genera automáticamente ni se modifica el .env real.
+
+Generar una clave de cifrado una vez, después de instalar requirements:
+
+```sh
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Con la clave vacía solo puede utilizarse Local; Proxy necesita descifrar conexiones. Una clave configurada
+con formato inválido impide inicializar el servicio. Al primer despliegue,
+no hay proveedor implícito: antes de generar se debe configurar la cuenta
+administradora y publicar la primera configuración.
+
+### 2.2 Administración de combos del Proxy
+
+Todas las rutas requieren sesión y permiso `administrar_inferencia`.
+Las respuestas y los errores administrativos utilizan `Cache-Control: no-store`
+y nunca incluyen conexiones, API keys ni credenciales cifradas.
+
+| Método | Ruta | Resultado |
+|---|---|---|
+| GET | `/admin/proxy` | Selección del combo activo y su contenido; revisión cero si aún no hay selección. |
+| GET | `/admin/proxy/combos` | Lista de combos con sus tarjetas y el indicador `activo`. |
+| POST | `/admin/proxy/combos` | Crea un combo inactivo; HTTP 201. Admite un borrador vacío. |
+| GET | `/admin/proxy/combos/{id}` | Consulta un combo completo. |
+| PUT | `/admin/proxy/combos/{id}` | Guarda nombre y lista completa de tarjetas de un combo inactivo. |
+| DELETE | `/admin/proxy/combos/{id}?revision_esperada=1` | Elimina un combo inactivo; HTTP 204 sin cuerpo. |
+| PUT | `/admin/proxy/combo-activo` | Activa un combo en una sola transacción sin cambiar el modo global. |
+
+Ejemplo de creación con `POST /admin/proxy/combos`:
+
+```json
+{
+  "nombre": "Respaldo",
+  "items": [
+    {
+      "proveedor_id": "groq",
+      "modelo_id": "codigo-del-modelo",
+      "nombre_modelo": "Nombre del modelo"
+    },
+    {
+      "proveedor_id": "openrouter",
+      "modelo_id": "autor/otro-modelo"
+    }
+  ]
+}
+```
+
+Cada proveedor debe tener su conexión guardada. `nombre_modelo` es opcional;
+si se omite, se usa el código. El orden del arreglo es el orden de intento:
+el backend asigna `posicion` desde cero. Un proveedor puede aparecer varias
+veces con modelos distintos, pero un mismo par proveedor/modelo no se repite.
+Los catálogos consultados no se guardan como tablas; solo se conservan las
+tarjetas que el administrador agrega a un combo.
+
+La respuesta de un combo contiene `id`, `nombre`, `revision`,
+`creado_por`, `creado_en`, `actualizado_por`, `actualizado_en`, `items`
+y `activo`. Las tarjetas incluyen también su `posicion`.
+
+Para actualizar se envía el mismo contenido a `PUT /admin/proxy/combos/{id}`
+agregando `revision_esperada`. En esa operación `nombre` e `items` son
+obligatorios; `items: []` deja un borrador vacío. Agregar, quitar y arrastrar
+tarjetas consiste en guardar el arreglo completo. El backend conserva el
+autor y la fecha de creación y actualiza la auditoría del último guardado.
+Guardar o reordenar no consulta catálogos remotos ni ejecuta inferencia.
+
+Ejemplo de activación con `PUT /admin/proxy/combo-activo`:
+
+```json
+{
+  "combo_id": "<id-del-combo>",
+  "revision_esperada": 0,
+  "revision_combo_esperada": 1
+}
+```
+
+`revision_esperada` corresponde a la selección del Proxy devuelta por
+`GET /admin/proxy`; `revision_combo_esperada` corresponde al combo
+consultado. Ambas se comprueban para evitar activar tarjetas modificadas
+por otra sesión. Las revisiones son contadores de concurrencia, sin historial.
+
+La respuesta es:
+
+```json
+{
+  "combo_activo_id": "<id-del-combo>",
+  "revision": 1,
+  "actualizado_por": "<empresa:usuario>",
+  "actualizado_en": "<fecha-UTC>",
+  "combo_activo": {
+    "id": "<id-del-combo>",
+    "nombre": "Respaldo",
+    "revision": 1,
+    "creado_por": "<empresa:usuario>",
+    "creado_en": "<fecha-UTC>",
+    "actualizado_por": "<empresa:usuario>",
+    "actualizado_en": "<fecha-UTC>",
+    "items": [
+      {
+        "proveedor_id": "groq",
+        "modelo_id": "codigo-del-modelo",
+        "nombre_modelo": "Nombre del modelo",
+        "posicion": 0
+      },
+      {
+        "proveedor_id": "openrouter",
+        "modelo_id": "autor/otro-modelo",
+        "nombre_modelo": "autor/otro-modelo",
+        "posicion": 1
+      }
+    ],
+    "activo": true
+  }
+}
+```
+
+Solo se editan y eliminan combos inactivos. No hay un paso de desactivación:
+se activa otro combo y el anterior queda disponible para edición. La activación
+comprueba que existan modelos, proveedores registrados y conexiones guardadas
+que puedan descifrarse localmente; no comprueba cuota ni genera tokens.
+
+Activar un combo no cambia `configuracion_inferencia`. Si el modo global
+ya es Proxy, las nuevas peticiones usarán el nuevo combo. Si es directo o Local,
+se mantendrá ese modo hasta establecer Proxy con `PUT /admin/inferencia`.
+La consulta global incluye `combo_activo_id`, `combo_activo_nombre`,
+`revision_proxy` y `revision_combo` cuando el modo vigente es Proxy.
+Si aún no tiene combo, esa consulta sigue mostrando la selección global,
+con `revision_proxy: 0`; la generación permanece bloqueada hasta activarlo.
+
+Errores: 401 sin sesión; 403 sin permiso; 404 si no existe el combo;
+409 por revisión desactualizada, edición/eliminación del activo o conexión
+ausente; 422 por tarjetas inválidas, duplicadas o activación vacía;
+503 por problemas de cifrado o acceso a la base. Un error revierte la operación.
+
+En el primer arranque con esta integración, si aún no existe
+`configuracion_proxy`, no hay combos guardados y el modo global anterior
+era Proxy, se traslada su configuración a un combo `Inicial`. Se toma el
+primer modelo por proveedor en el orden anterior, únicamente para proveedores
+con conexión guardada, sin consultas externas ni importación de API keys
+del entorno. El autor de ese traslado es `sistema:migracion_proxy`.
+Si no hay tarjetas importables, se registra el estado inicial sin combo.
+En instalaciones nuevas o con modo directo/Local no se activa ningún combo
+implícitamente. La fila de selección, incluso en revisión cero, impide
+repetir la importación en los siguientes reinicios.
 
 ---
 
@@ -304,10 +883,33 @@ Request de `PATCH /resolucion`:
 
 ### 4.5 `modelos` — prefix `/modelos`
 
+Todas estas rutas requieren sesión y permiso `administrar_inferencia`.
+`GET /modelos/proveedores` incluye Proxy como proveedor y devuelve
+`proveedor_default` / `configuracion_version` desde la selección central
+(null antes de publicar). Cada externo incluye `credencial_configurada` y
+`configuracion_version` de su propia conexión, aunque no esté seleccionado.
+
+- `GET /modelos`: referencia del combo activo y los modelos locales; si no hay
+  combo activo, solo devuelve los locales. No rellena modelos desde settings.
+- `GET /modelos/proveedor/{id}`: descubre con la conexión guardada de ese
+  proveedor. Si falta, avisa para configurarla y no realiza una consulta anónima.
+  Un error deja la lista vacía, sin sustituirla por el catálogo estático.
+- `POST /modelos/proveedor/{id}`, body `{"api_key":"<clave-de-prueba>"}`:
+  vista previa explícita con clave y parámetros de borrador, sin guardarlos.
+  Los datos omitidos se completan desde la conexión del mismo proveedor.
+- `GET /modelos/creditos?modelo=<id>`: usa la conexión guardada de OpenRouter,
+  aunque no esté seleccionado. Sin el parámetro `modelo` reutiliza el modelo
+  central únicamente si es de OpenRouter; en otro caso devuelve 422.
+  Devuelve 409 si falta la conexión guardada de OpenRouter.
+
+Ninguna de estas rutas utiliza API keys del entorno. Los errores de
+descubrimiento no devuelven cuerpos de terceros.
+
 | Método | Ruta | Descripción |
 |---|---|---|
 | GET | `/modelos/proveedores` | Catálogo de proveedores de inferencia (externos primero, local al final con `disponible`/`motivo` según hardware). Úsalo para poblar el selector de proveedor. |
-| GET | `/modelos` | Modelos disponibles (locales Ollama + externos OpenRouter), cada uno con `tipo`. |
+| GET | `/modelos` | Referencia legada del combo Proxy y modelos locales, cada uno con `tipo`; no usar para el selector de modelos externos consultados. |
+| GET / POST | `/modelos/proveedor/{id}` | Opciones de chat consultadas al proveedor, gratuitas o de pago, sin modelo predeterminado ni sustitución estática. |
 | GET | `/modelos/cargados` | Modelos actualmente en memoria (para pintar el botón encendido/apagado). |
 | GET | `/modelos/local/estado` | Estado del servidor Ollama local (online, modelos descargados, aptitud de hardware). |
 | POST | `/modelos/cargar` | Precarga un modelo en memoria (botón "encender"). |
@@ -530,8 +1132,44 @@ solo el mapa mental de cómo se relacionan.
 | `422` | El informe existente de SYSCO no permite extraer y validar una conclusión con un único veredicto literal `FUNDADO` o `INFUNDADO`. | Mostrar el error y solicitar que se revise el texto almacenado en SYSCO. |
 | `400` | Body inválido (p.ej. `texto` vacío en búsqueda normativa, colección duplicada al subir un documento). | Mensaje de validación en el form. |
 | `503` | El índice vectorial (Qdrant) no responde en `/normativa/busqueda`. | Reintentar / avisar que la búsqueda normativa está caída. |
-| `503` / `401` (LLM) | El proveedor de inferencia externo está saturado o la API key es inválida (`X-LLM-Api-Key`). El backend distingue estos casos del 500 genérico. | Sugerir cambiar de modelo/proveedor. |
+| `503` / `502` (LLM) | Proveedor saturado o credencial de inferencia rechazada. | Reintentar o avisar al administrador; no cerrar la sesión SYSCO. |
 | `500` | Excepción no controlada. Siempre trae `detail` legible (nunca un stacktrace crudo). | Mostrar el `detail` y loguear para soporte. |
 
 Todas las respuestas de error siguen el formato estándar de FastAPI:
 `{ "detail": "mensaje legible" }`.
+
+### 8.1 Compatibilidad al cambiar el modelo de inferencia
+
+La selección global y la conexión guardada de cada proveedor son operaciones
+separadas. El contrato de `PUT /admin/inferencia` contiene únicamente:
+
+```json
+{
+  "proveedor": "openrouter",
+  "modelo": "openai/gpt-6-luna-pro",
+  "version_esperada": 3
+}
+```
+
+El identificador del modelo se toma del catálogo consultado y la revisión
+esperada de `GET /admin/inferencia`. Cambiar el modelo utiliza la conexión ya
+guardada; no actualiza ni vuelve a guardar sus credenciales.
+
+Para permitir que el formulario anterior cambie un modelo, la API también
+acepta y retira `api_key: null` y `parametros_proveedor: null` o `{}` antes
+de validar la selección. Esos campos vacíos nunca se pasan al método
+`ConfiguracionInferenciaService.publicar` ni se presentan en el nuevo esquema.
+Otros campos desconocidos siguen rechazándose.
+
+Si se envía una API key con contenido o parámetros no vacíos a esa ruta,
+se devuelve 422 con indicación de usar:
+
+```http
+PUT /admin/inferencia/proveedores/{proveedor_id}
+```
+
+No se ignoran cambios de conexión ni se guarda una credencial implícitamente
+al seleccionar el modelo. La validación y guardado de conexiones utilizan la
+revisión de ese proveedor; la selección global conserva su revisión propia.
+La respuesta de la selección incluye `version_proveedor` como referencia
+informativa de la conexión utilizada.

@@ -1,22 +1,13 @@
-"""Descubrimiento EN VIVO de los modelos gratuitos de cada proveedor externo.
+"""Consulta en vivo de modelos compatibles con chat, sin preferencia fija.
 
-Por qué existe: tener los ids de modelo fijos en settings ya nos falló dos veces
-(OpenCode servía `deepseek-v4-flash-free` y teníamos `opencode/deepseek-...`;
-Cloudflare renombró su catálogo y los ids sin sufijo `-fp8` dejaron de existir).
-Si un proveedor retira un modelo gratuito y ofrece otro, el backend debe
-enterarse solo, sin que haya que tocar código ni redesplegar.
-
-No hay una señal universal de "gratuito": cada proveedor la expone distinto
-(pricing en OpenRouter, campo `tier` en Plugsky, sufijo `-free` en OpenCode,
-capa entera gratuita en Groq/Gemini/Mistral...). Por eso hay UNA ESTRATEGIA POR
-PROVEEDOR con firma común, registradas en ESTRATEGIAS.
-
-Se consulta bajo demanda (cuando el frontend selecciona un proveedor), nunca
-los N proveedores a la vez: así el selector hace una sola llamada HTTP en vez
-de esperar al más lento de todos.
+Las estrategias adaptan los catálogos de cada proveedor e incluyen opciones
+gratuitas y de pago. La gratuidad es desconocida cuando la respuesta no aporta
+información explícita suficiente. No se utilizan listas de referencia para
+reemplazar una consulta fallida ni se valida aquí la credencial.
 """
 
 import logging
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Callable, NamedTuple
 
 import httpx
@@ -24,7 +15,7 @@ import httpx
 logger = logging.getLogger("tools.llm.descubrimiento")
 
 # Timeout corto: esto alimenta un selector de UI. Si un proveedor tarda más que
-# esto, es preferible degradar a la lista estática que dejar la pantalla colgada.
+# esto, se informa el fallo y el selector queda sin opciones descubiertas.
 TIMEOUT_DESCUBRIMIENTO = 12.0
 
 # Familias que el proveedor lista pero que NO sirven para chat (transcripción,
@@ -36,20 +27,33 @@ _NO_CHAT = (
 )
 
 
+class PreciosModeloDescubierto(NamedTuple):
+    """Precios base por millón de tokens; no equivalen al total facturado."""
+
+    moneda: str
+    unidad_tokens: int
+    entrada: str | None
+    salida: str | None
+    entrada_variable: bool = False
+    salida_variable: bool = False
+    tarifas_condicionales: bool = False
+
+
 class ModeloDescubierto(NamedTuple):
     id: str
     nombre: str
-    gratuito: bool
+    gratuito: bool | None
+    precios: PreciosModeloDescubierto | None = None
 
 
 def es_modelo_de_chat(modelo_id: str) -> bool:
     return not any(t in modelo_id.lower() for t in _NO_CHAT)
 
 
-def _get(url: str, api_key: str, params: dict | None = None) -> dict:
+def _get(url: str, api_key: str, params: dict | None = None) -> dict | list:
     r = httpx.get(
         url,
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
         params=params,
         timeout=TIMEOUT_DESCUBRIMIENTO,
     )
@@ -61,8 +65,86 @@ def _listar(base_url: str, api_key: str) -> list[dict]:
     """GET /models estándar (OpenAI-compatible)."""
     res = _get(base_url.rstrip("/") + "/models", api_key)
     if isinstance(res, list):
-        return res
-    return res.get("data", [])
+        modelos = res
+    elif isinstance(res, dict) and not res.get("error") and res.get("success") is not False:
+        modelos = res.get("data")
+    else:
+        modelos = None
+    if not isinstance(modelos, list) or any(
+        not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"].strip()
+        for m in modelos
+    ):
+        raise ValueError("El proveedor devolvió un catálogo de modelos con formato inesperado.")
+    return modelos
+
+
+def _decimal_openrouter(valor: object) -> Decimal | None:
+    """Interpreta precios sin flotantes binarios ni reflejar valores inválidos."""
+    texto = str(valor)
+    if len(texto) > 128:
+        return None
+    try:
+        importe = Decimal(texto)
+    except InvalidOperation:
+        return None
+    if not importe.is_finite() or (importe < 0 and importe != -1):
+        return None
+    return importe
+
+
+def _precio_por_millon(valor: object) -> tuple[str | None, bool]:
+    importe = _decimal_openrouter(valor)
+    if importe is None:
+        return None, False
+    if importe == -1:
+        return None, True
+    if importe == 0:
+        return "0.00", False
+    # Evita expandir exponentes arbitrarios en una respuesta malformada.
+    if abs(importe.adjusted()) > 100:
+        return None, False
+    with localcontext() as contexto:
+        contexto.prec = max(28, len(importe.as_tuple().digits) + 6)
+        convertido = importe * Decimal(1_000_000)
+    entero, _, decimales = format(convertido, "f").partition(".")
+    # Conserva importes pequeños y precisión adicional, con al menos 2 decimales.
+    return f"{entero}.{decimales.rstrip('0').ljust(2, '0')}", False
+
+
+def _precios_openrouter(precios: object) -> PreciosModeloDescubierto | None:
+    if not isinstance(precios, dict):
+        return None
+    entrada, entrada_variable = _precio_por_millon(precios.get("prompt"))
+    salida, salida_variable = _precio_por_millon(precios.get("completion"))
+    if entrada is None and salida is None and not entrada_variable and not salida_variable:
+        return None
+    return PreciosModeloDescubierto(
+        moneda="USD", unidad_tokens=1_000_000,
+        entrada=entrada, salida=salida,
+        entrada_variable=entrada_variable, salida_variable=salida_variable,
+        tarifas_condicionales=bool(precios.get("overrides")),
+    )
+
+
+def _gratuidad_openrouter(precios: object) -> bool | None:
+    """Requiere precios de entrada/salida y contempla otros cargos publicados."""
+    if not isinstance(precios, dict) or not {"prompt", "completion"}.issubset(precios):
+        return None
+    cambios = precios.get("overrides") or []
+    if not isinstance(cambios, list) or any(not isinstance(c, dict) for c in cambios):
+        return None
+    importes = []
+    registros = [{k: v for k, v in precios.items() if k != "overrides"}, *cambios]
+    condiciones = {"min_prompt_tokens", "utc_start", "utc_end", "utc_days"}
+    for registro in registros:
+        for campo, valor in registro.items():
+            if campo in condiciones:
+                continue
+            importe = _decimal_openrouter(valor)
+            if importe is None or importe < 0:
+                return None
+            importes.append(importe)
+    return all(importe == 0 for importe in importes)
 
 
 # --------------------------------------------------------------------------
@@ -70,29 +152,31 @@ def _listar(base_url: str, api_key: str) -> list[dict]:
 # --------------------------------------------------------------------------
 
 def _openrouter(base_url: str, api_key: str) -> list[ModeloDescubierto]:
-    """OpenRouter sí publica precios: gratuito == prompt y completion a 0."""
+    """Incluye modelos gratuitos y de pago; interpreta los precios publicados."""
     out = []
     for m in _listar(base_url, api_key):
-        pr = m.get("pricing") or {}
-        gratis = (
-            str(pr.get("prompt", "1")) in ("0", "0.0")
-            and str(pr.get("completion", "1")) in ("0", "0.0")
-        )
-        if gratis and es_modelo_de_chat(m["id"]):
-            out.append(ModeloDescubierto(m["id"], m.get("name") or m["id"], True))
+        if not es_modelo_de_chat(m["id"]):
+            continue
+        arquitectura = m.get("architecture")
+        modalidades = arquitectura.get("output_modalities") if isinstance(arquitectura, dict) else None
+        if isinstance(modalidades, list) and "text" not in modalidades:
+            continue
+        out.append(ModeloDescubierto(
+            m["id"], m.get("name") or m["id"], _gratuidad_openrouter(m.get("pricing")),
+            precios=_precios_openrouter(m.get("pricing")),
+        ))
     return out
 
 
 def _groq(base_url: str, api_key: str) -> list[ModeloDescubierto]:
-    """Toda la capa de Groq es gratuita (limitada por rate), así que solo hay
-    que quedarse con los modelos de texto activos."""
+    """Conserva los modelos de texto activos sin asumir gratuidad."""
     out = []
     for m in _listar(base_url, api_key):
         if not m.get("active", True) or not es_modelo_de_chat(m["id"]):
             continue
         if "text" not in (m.get("output_modalities") or ["text"]):
             continue
-        out.append(ModeloDescubierto(m["id"], m["id"], True))
+        out.append(ModeloDescubierto(m["id"], m["id"], None))
     return out
 
 
@@ -101,25 +185,28 @@ def _mistral(base_url: str, api_key: str) -> list[ModeloDescubierto]:
     out = []
     for m in _listar(base_url, api_key):
         if (m.get("capabilities") or {}).get("completion_chat") and es_modelo_de_chat(m["id"]):
-            out.append(ModeloDescubierto(m["id"], m.get("name") or m["id"], True))
+            out.append(ModeloDescubierto(m["id"], m.get("name") or m["id"], None))
     return out
 
 
 def _plugsky(base_url: str, api_key: str) -> list[ModeloDescubierto]:
-    """Plugsky es el único con un campo `tier` explícito."""
+    """El tier explícito aporta información de precio, sin excluir opciones."""
     return [
-        ModeloDescubierto(m["id"], m.get("name") or m["id"], True)
+        ModeloDescubierto(
+            m["id"], m.get("name") or m["id"],
+            True if m.get("tier") == "free" else False if m.get("tier") == "paid" else None,
+        )
         for m in _listar(base_url, api_key)
-        if m.get("tier") == "free"
+        if es_modelo_de_chat(m["id"])
     ]
 
 
 def _opencode(base_url: str, api_key: str) -> list[ModeloDescubierto]:
-    """OpenCode Zen marca lo gratuito con el sufijo `-free` en el propio id."""
+    """Incluye todos los modelos de chat sin deducir su precio del identificador."""
     return [
-        ModeloDescubierto(m["id"], m["id"], True)
+        ModeloDescubierto(m["id"], m["id"], None)
         for m in _listar(base_url, api_key)
-        if m["id"].endswith("-free")
+        if es_modelo_de_chat(m["id"])
     ]
 
 
@@ -130,13 +217,13 @@ def _gemini(base_url: str, api_key: str) -> list[ModeloDescubierto]:
     for m in _listar(base_url, api_key):
         mid = m["id"].removeprefix("models/")
         if "gemini" in mid and es_modelo_de_chat(mid):
-            out.append(ModeloDescubierto(mid, m.get("display_name") or mid, True))
+            out.append(ModeloDescubierto(mid, m.get("display_name") or mid, None))
     return out
 
 
 def _cerebras(base_url: str, api_key: str) -> list[ModeloDescubierto]:
     return [
-        ModeloDescubierto(m["id"], m["id"], True)
+        ModeloDescubierto(m["id"], m["id"], None)
         for m in _listar(base_url, api_key)
         if es_modelo_de_chat(m["id"])
     ]
@@ -156,7 +243,7 @@ def _githubmodels(base_url: str, api_key: str) -> list[ModeloDescubierto]:
                 mid = partes[1].split("/")[0]
         
         if es_modelo_de_chat(mid):
-            out.append(ModeloDescubierto(mid, m.get("name") or mid, True))
+            out.append(ModeloDescubierto(mid, m.get("name") or mid, None))
     return out
 
 
@@ -169,19 +256,23 @@ def _cloudflare(base_url: str, api_key: str) -> list[ModeloDescubierto]:
         api_key,
         params={"task": "Text Generation", "per_page": 100},
     )
+    if (
+        not isinstance(d, dict) or d.get("success") is False
+        or not isinstance(d.get("result"), list)
+    ):
+        raise ValueError("Cloudflare devolvió un catálogo de modelos con formato inesperado.")
     return [
-        ModeloDescubierto(m["name"], m.get("name"), True)
-        for m in d.get("result", [])
-        if m.get("name") and es_modelo_de_chat(m["name"])
+        ModeloDescubierto(m["name"], m["name"], None)
+        for m in d["result"]
+        if isinstance(m, dict) and isinstance(m.get("name"), str)
+        and m["name"].strip() and es_modelo_de_chat(m["name"])
     ]
 
 
 def _openai_compat_generico(base_url: str, api_key: str) -> list[ModeloDescubierto]:
-    """Fallback para proveedores sin estrategia propia: se listan sus modelos de
-    chat sin poder afirmar si son gratuitos (se marcan como no-gratuitos para no
-    prometer algo que no se verificó)."""
+    """Consulta estándar para proveedores sin una estrategia de catálogo propia."""
     return [
-        ModeloDescubierto(m["id"], m.get("name") or m["id"], False)
+        ModeloDescubierto(m["id"], m.get("name") or m["id"], None)
         for m in _listar(base_url, api_key)
         if es_modelo_de_chat(m["id"])
     ]
@@ -202,17 +293,17 @@ ESTRATEGIAS: dict[str, Estrategia] = {
 }
 
 
-def descubrir_modelos_gratuitos(
+def descubrir_modelos(
     proveedor_id: str, base_url: str, api_key: str
 ) -> list[ModeloDescubierto]:
-    """Modelos de chat gratuitos que el proveedor ofrece AHORA MISMO.
+    """Modelos de chat obtenidos exclusivamente de la consulta al proveedor.
 
-    Lanza la excepción original si la consulta falla: el llamador decide si
-    degrada a la lista estática de settings. No se traga el error en silencio
-    para que la causa (401, timeout, 405...) llegue al log."""
+    Lanza la excepción si falla para que el llamador informe el error y registre
+    el diagnóstico seguro, sin completar el catálogo con modelos de settings.
+    """
     fn = ESTRATEGIAS.get(proveedor_id, _openai_compat_generico)
     modelos = fn(base_url, api_key)
     logger.info(
-        "[DESCUBRIMIENTO] %s -> %d modelo(s) de chat gratuitos", proveedor_id, len(modelos),
+        "[DESCUBRIMIENTO] %s -> %d modelo(s) de chat", proveedor_id, len(modelos),
     )
     return modelos

@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ModeloResponse(BaseModel):
@@ -8,6 +10,8 @@ class ModeloResponse(BaseModel):
 
 
 class ModelosListResponse(BaseModel):
+    """Referencia legada del combo; no es un resultado de descubrimiento."""
+
     modelos: list[ModeloResponse]
 
 
@@ -15,36 +19,59 @@ class ProveedorResponse(BaseModel):
     id: str                        # "local" | "openrouter" | "openai" | "gemini"
     label: str                     # nombre visible
     tipo: str                      # "ollama" | "openai_compat"
-    requiere_key: bool             # si el usuario debe ingresar una API key
+    requiere_key: bool             # si el administrador debe configurar una API key
+    credencial_configurada: bool = False
+    configuracion_version: int | None = None
+    # Vacío para externos: sus opciones se consultan en /modelos/proveedor/{id}.
     modelos: list[str] = Field(default_factory=list)
     disponible: bool = True        # false = no cumple requisitos para elegirse
     motivo_no_disponible: str | None = None
+    validacion_credencial_disponible: bool = False
+    motivo_validacion_no_disponible: str | None = None
+    parametros_requeridos: list[str] = Field(default_factory=list)
+    parametros_predeterminados: dict[str, str] = Field(default_factory=dict)
+    opciones_parametros: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ProveedoresListResponse(BaseModel):
     proveedores: list[ProveedorResponse]
-    # Proveedor que el frontend debe preseleccionar cuando el usuario todavía
-    # no configuró nada (sin localStorage previo).
-    proveedor_default: str
+    # Selección central vigente, o None antes de la primera publicación.
+    proveedor_default: str | None
+    configuracion_version: int | None = None
+
+
+class PreciosModeloResponse(BaseModel):
+    """Tarifas base del catálogo; importes decimales exactos como texto."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    moneda: Literal["USD"] = "USD"
+    unidad_tokens: Literal[1000000] = 1_000_000
+    entrada: str | None = None
+    salida: str | None = None
+    entrada_variable: bool = False
+    salida_variable: bool = False
+    tarifas_condicionales: bool = False
 
 
 class ModeloDisponibleResponse(BaseModel):
     id: str
     nombre: str
-    gratuito: bool
-    # El frontend debe preseleccionar este y, si el usuario no elige nada, es
-    # el que se usará. Solo uno lo trae marcado en toda la lista.
-    predeterminado: bool = False
+    # None indica que la respuesta no permite determinar la gratuidad.
+    gratuito: bool | None = None
+    precios: PreciosModeloResponse | None = None
 
 
 class ModelosProveedorResponse(BaseModel):
-    """Modelos que un proveedor ofrece AHORA, consultados en vivo."""
+    """Opciones obtenidas de la consulta al proveedor, sin modelos añadidos."""
     proveedor: str
     modelos: list[ModeloDisponibleResponse] = Field(default_factory=list)
-    # false = la consulta en vivo falló y esto viene de la lista estática de
-    # settings. El frontend puede avisar que el catálogo podría estar viejo.
-    descubierto: bool = True
+    # True también admite un resultado vacío; no acredita la API key.
+    # False no incluye listas estáticas de sustitución. Proxy no consulta.
+    descubierto: bool
     error: str | None = None
+    codigo_error: str | None = None
+    version_proveedor: int | None = None
 
 
 class ModelosCargadosResponse(BaseModel):

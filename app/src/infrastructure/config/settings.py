@@ -1,3 +1,4 @@
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,10 +10,9 @@ class Settings(BaseSettings):
     )
 
     # --- Proveedores de LLM externo (compatibles con la API de OpenAI) ---
-    # Las API keys aqui son solo un FALLBACK opcional (para pruebas locales o
-    # backend-only). El frontend puede enviar su propia key por header
-    # X-LLM-Api-Key en cada peticion. Los *_models son el catalogo que se
-    # expone al frontend; no requieren key para listarse.
+    # Estas API keys pertenecen al combo Proxy. Un proveedor concreto utiliza
+    # exclusivamente la clave publicada en la configuración central.
+    # Los *_models siguen proporcionando el catálogo estático del combo.
 
     # Los cinco proveedores del combo externo. Todos exponen una API compatible
     # con OpenAI, así que los atiende el mismo OpenAiCompatProviderAdapter: lo
@@ -129,6 +129,32 @@ class Settings(BaseSettings):
     # (en Docker, /code/volumes/yumi_db/yumi.db, montado desde el host).
     # "desactivado" = sin persistencia (solo memoria, como antes).
     yumi_db_path: str = ""
+
+    # --- Selección central de inferencia ---
+    # Vacío = <repo>/volumes/yumi_db/inferencia.db. No se inicializa con una
+    # selección implícita: la primera publicación administrativa usa versión 0.
+    yumi_inferencia_db_path: str = ""
+    # Clave Fernet estable, externa a SQLite. Nunca generar otra al reiniciar.
+    # Puede quedar vacía si solo se utiliza Proxy o Local.
+    yumi_inferencia_clave_cifrado: SecretStr = SecretStr("")
+    # Lista de cuentas exactas empresa:codusu, separadas por comas.
+    # Vacío no concede permisos. Solo se configura en el servidor.
+    yumi_inferencia_administradores: str = ""
+
+    @field_validator("yumi_inferencia_administradores")
+    @classmethod
+    def validar_administradores_inferencia(cls, valor: str) -> str:
+        if not valor.strip():
+            return ""
+        entradas = []
+        for entrada in valor.split(","):
+            partes = [parte.strip() for parte in entrada.split(":")]
+            if len(partes) != 2 or not all(partes):
+                raise ValueError("Usa empresa:usuario en YUMI_INFERENCIA_ADMINISTRADORES.")
+            entrada = ":".join(partes)
+            if entrada not in entradas:
+                entradas.append(entrada)
+        return ",".join(entradas)
 
     # --- Skills editables en producción ---
     # Carpeta de reemplazos: un .md aquí con la misma ruta relativa que una

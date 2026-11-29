@@ -1,15 +1,16 @@
+"""Contexto de auditoría de la petición; no contiene claves ni decide el enrutamiento."""
+
 from contextvars import ContextVar
-from typing import Optional
 
-# Almacena un dict con la config sobreescrita por petición HTTP
-# Ej: {"proveedor": "openrouter", "api_key": "sk-..."}
-llm_ctx: ContextVar[dict[str, Optional[str]]] = ContextVar("llm_ctx", default={})
+from app.src.core.model.configuracion_inferencia import ConfiguracionInferencia
 
-def set_llm_ctx(proveedor: Optional[str], api_key: Optional[str]) -> None:
-    llm_ctx.set({
-        "proveedor": proveedor,
-        "api_key": api_key,
-    })
 
-def get_llm_ctx() -> dict[str, Optional[str]]:
+llm_ctx: ContextVar[ConfiguracionInferencia | None] = ContextVar("llm_ctx", default=None)
+
+
+def set_llm_ctx(configuracion: ConfiguracionInferencia | None) -> None:
+    llm_ctx.set(configuracion)
+
+
+def get_llm_ctx() -> ConfiguracionInferencia | None:
     return llm_ctx.get()

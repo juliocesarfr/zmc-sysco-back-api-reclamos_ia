@@ -4,6 +4,8 @@ from typing import Any
 from app.src.application.ports.model_port import PuertoCatalogoModelos
 from app.src.application.ports.provider_port import PuertoProveedorLLM, MensajeLLM
 from app.src.application.services.llm import uso_tokens
+from app.src.core.model.configuracion_inferencia import ConfiguracionInferencia
+from app.src.core.model.proxy_combo import ComboProxy
 
 logger = logging.getLogger("services.llm_router")
 
@@ -32,6 +34,9 @@ class LlmRouterService:
         catalogo: PuertoCatalogoModelos,
         providers: dict[str, PuertoProveedorLLM],
         orden_proveedores: list[str] | None = None,
+        *,
+        configuracion: ConfiguracionInferencia | None = None,
+        combo_proxy: ComboProxy | None = None,
     ):
         """
         :param catalogo: Puerto para consultar modelos disponibles.
@@ -42,12 +47,44 @@ class LlmRouterService:
             (externo con proxy, o local sin proxy). El router NO decide el modo:
             solo respeta la lista que recibe. Si es None, se usan todos los
             proveedores inyectados (comportamiento histórico).
+        :param configuracion: Selección central fija para toda esta operación.
+            Si existe, prevalece sobre el modelo que envíe un paso o navegador.
+            Un proveedor concreto se ejecuta sin fallback. Proxy conserva el
+            combo recibido y su selección automática de modelos.
+            None mantiene la compatibilidad hasta conectar infraestructura.
+        :param combo_proxy: Copia del combo activo con pares proveedor/modelo
+            en orden global. Prevalece sobre modelos recibidos del navegador;
+            un mismo proveedor puede aparecer con varios modelos distintos.
+            None conserva la construcción anterior hasta integrar los combos.
         """
         self.catalogo = catalogo
-        self.providers = providers
-        self.orden_proveedores = orden_proveedores or list(providers.keys())
+        self.providers = dict(providers)
+        self.orden_proveedores = list(orden_proveedores) if orden_proveedores else list(providers.keys())
+        self._configuracion = configuracion
+        if combo_proxy is not None:
+            if configuracion is not None and not configuracion.es_proxy:
+                raise ValueError("Un combo solo puede utilizarse en modo Proxy.")
+            combo_proxy.exigir_activable()
+        self._combo_proxy = combo_proxy
+        if configuracion is not None and not configuracion.es_proxy:
+            if configuracion.proveedor not in providers:
+                raise ValueError("No se inyectó el proveedor de la configuración central.")
+            self.orden_proveedores = [configuracion.proveedor]
         # Quién respondió la última llamada hecha desde este hilo.
         self._local = threading.local()
+
+    @property
+    def version_configuracion(self) -> int | None:
+        """Versión central de esta operación, disponible para trazabilidad."""
+        return self._configuracion.version if self._configuracion is not None else None
+
+    @property
+    def combo_proxy_id(self) -> str | None:
+        return self._combo_proxy.id if self._combo_proxy is not None else None
+
+    @property
+    def revision_combo_proxy(self) -> int | None:
+        return self._combo_proxy.revision if self._combo_proxy is not None else None
 
     @property
     def ultimo_uso(self) -> tuple[str, str] | None:
@@ -81,6 +118,23 @@ class LlmRouterService:
     ) -> str:
         self._local.ultimo_uso = None
         uso_tokens.limpiar()
+        if self._combo_proxy is not None:
+            return self._ejecutar_combo(
+                operacion, mensajes, esquema, temperatura, max_tokens,
+            )
+        if self._configuracion is not None:
+            if self._configuracion.es_proxy:
+                # Un modelo antiguo enviado por el navegador no fija el combo.
+                modelo_id = MODELO_AUTO
+            else:
+                configuracion = self._configuracion
+                # El dominio exige un modelo explícito para todo proveedor concreto.
+                assert configuracion.modelo is not None
+                return self._invocar(
+                    self.providers[configuracion.proveedor],
+                    configuracion.proveedor, operacion, mensajes,
+                    configuracion.modelo, esquema, temperatura, max_tokens,
+                )
         if modelo_id == MODELO_AUTO:
             return self._ejecutar_auto(operacion, mensajes, esquema, temperatura, max_tokens)
 
@@ -133,6 +187,46 @@ class LlmRouterService:
             raise last_error
             
         raise RuntimeError(f"Todos los proveedores fallaron para el modelo {modelo_id}.")
+
+    def _ejecutar_combo(
+        self,
+        operacion: str,
+        mensajes: list[MensajeLLM],
+        esquema: dict[str, Any] | None,
+        temperatura: float,
+        max_tokens: int | None = None,
+    ) -> str:
+        """Intenta todas las tarjetas en su orden, sin agrupar por proveedor."""
+        combo = self._combo_proxy
+        if combo is None:
+            raise RuntimeError("No se recibió un combo para ejecutar el Proxy.")
+        ultimo_error: Exception | None = None
+        for item in combo.items:
+            provider = self.providers.get(item.proveedor_id)
+            if provider is None:
+                logger.warning(
+                    "[LlmRouter] Combo %s omite %s: no tiene una conexión utilizable.",
+                    combo.id, item.proveedor_id,
+                )
+                continue
+            try:
+                return self._invocar(
+                    provider, item.proveedor_id, operacion, mensajes,
+                    item.modelo_id, esquema, temperatura, max_tokens,
+                )
+            except Exception as exc:
+                # El adaptador registra su diagnóstico seguro. No añadir aquí
+                # cuerpos de terceros ni representaciones de credenciales.
+                logger.warning(
+                    "[LlmRouter] Falló la tarjeta %d del combo %s (%s / %s).",
+                    item.posicion, combo.id, item.proveedor_id, item.modelo_id,
+                )
+                ultimo_error = exc
+        if ultimo_error is not None:
+            # Conservar el tipo para que infraestructura traduzca el error
+            # del proveedor, en lugar de interpolar su contenido en otro error.
+            raise ultimo_error
+        raise RuntimeError("El combo activo no tiene conexiones utilizables.")
 
     def _ejecutar_auto(
         self,

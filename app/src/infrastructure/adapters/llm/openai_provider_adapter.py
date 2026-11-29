@@ -1,11 +1,15 @@
 import logging
 from typing import Any
+
+import httpx
+import openai
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, BaseMessage
 from pydantic import SecretStr
 
 from app.src.application.ports.provider_port import PuertoProveedorLLM, MensajeLLM
 from app.src.application.services.llm import uso_tokens
+from app.src.infrastructure.adapters.llm.diagnostico_errores import registrar_error_proveedor
 
 logger = logging.getLogger("tools.llm.openai_compat")
 
@@ -50,33 +54,22 @@ class OpenAiCompatProviderAdapter(PuertoProveedorLLM):
     def __init__(self, base_url: str, api_key: str, provider_id: str | None = None):
         self.base_url = base_url
         self.api_key = api_key
-        # Id del proveedor al que pertenece este adaptador ("openrouter", "groq"…).
-        # Se usa para decidir si la API key que mandó el usuario por header aplica:
-        # esa key es del proveedor que el usuario eligió, NO del resto.
         self.provider_id = (provider_id or "").strip().lower()
 
     def _crear_cliente(self, modelo_id: str, temperatura: float,
                        max_tokens: int | None = None) -> ChatOpenAI:
-        from app.src.infrastructure.config.llm_context import get_llm_ctx
-        ctx = get_llm_ctx()
-
-        # La API key del header solo pertenece al proveedor que el usuario eligió
-        # (ctx["proveedor"]). En modo "auto" el router prueba OTROS proveedores en
-        # cascada; a esos hay que autenticarlos con SU propia key de entorno, no
-        # con la del header. Sin esta condición, todos los proveedores del combo
-        # se llamaban con la key del proveedor activo (p.ej. la de OpenRouter) y
-        # devolvían 401.
-        ctx_proveedor = (ctx.get("proveedor") or "").strip().lower()
-        key_del_header = ctx.get("api_key") if ctx_proveedor == self.provider_id else None
-        api_key = key_del_header or self.api_key
-
-        # Nunca se registra la key (ni su prefijo): solo si viene del header o del entorno.
+        # La construcción del adaptador ya eligió la credencial: administrada
+        # para un proveedor concreto, o la del combo cuando se seleccionó Proxy.
+        # No consultar ContextVar ni headers; tampoco permitir el fallback del
+        # SDK a OPENAI_API_KEY cuando la credencial inyectada esté vacía.
+        api_key = self.api_key
+        if not api_key:
+            raise RuntimeError("El proveedor de inferencia no tiene una credencial configurada.")
         logger.debug(
-            "[OpenAI Compat] _crear_cliente | base_url=%s | modelo=%s | key=%s",
+            "[OpenAI Compat] _crear_cliente | base_url=%s | modelo=%s",
             self.base_url, modelo_id,
-            "header" if key_del_header else ("entorno" if api_key else "(vacía)"),
         )
-        
+
         return ChatOpenAI(
             model=modelo_id,
             api_key=SecretStr(api_key),
@@ -92,13 +85,47 @@ class OpenAiCompatProviderAdapter(PuertoProveedorLLM):
             max_tokens=max_tokens or MAX_TOKENS_RESPUESTA,
         )
 
+    def _invocar_seguro(self, mensajes: list[MensajeLLM], modelo_id: str,
+                        temperatura: float, max_tokens: int | None) -> BaseMessage:
+        """Sanear errores antes de que lleguen a logs, persistencia o streams."""
+        try:
+            llm = self._crear_cliente(modelo_id, temperatura, max_tokens)
+            return llm.invoke(_convertir_mensajes(mensajes))
+        except openai.APIStatusError as exc:
+            registrar_error_proveedor(
+                exc, proveedor=self.provider_id, operacion="generar",
+                modelo=modelo_id, api_key=self.api_key,
+            )
+            mensaje = f"El proveedor rechazó la solicitud de inferencia (HTTP {exc.status_code})."
+            clase = openai.APIStatusError
+            if isinstance(exc, openai.AuthenticationError):
+                mensaje = "La credencial del proveedor de inferencia fue rechazada."
+                clase = openai.AuthenticationError
+            elif isinstance(exc, openai.RateLimitError):
+                mensaje = "El proveedor de inferencia alcanzó su límite de uso."
+                clase = openai.RateLimitError
+            body = {"error": {"message": mensaje}}
+            respuesta = httpx.Response(
+                exc.status_code, json=body,
+                request=httpx.Request("POST", "https://proveedor.invalid/inferencia"),
+            )
+            raise clase(mensaje, response=respuesta, body=body) from None
+        except openai.APIConnectionError as exc:
+            registrar_error_proveedor(
+                exc, proveedor=self.provider_id, operacion="conectar",
+                modelo=modelo_id, api_key=self.api_key,
+            )
+            raise openai.APIConnectionError(
+                message="No se pudo conectar con el proveedor de inferencia.",
+                request=httpx.Request("POST", "https://proveedor.invalid/inferencia"),
+            ) from None
+        except Exception:
+            raise RuntimeError("No se pudo completar la llamada al proveedor de inferencia.") from None
+
     def generar_texto(self, mensajes: list[MensajeLLM], modelo_id: str, temperatura: float = 0.0,
                       max_tokens: int | None = None) -> str:
-        llm = self._crear_cliente(modelo_id, temperatura, max_tokens)
-        lc_mensajes = _convertir_mensajes(mensajes)
-        
         logger.debug(f"[OpenAI Compat] Generando texto con modelo: {modelo_id}")
-        response = llm.invoke(lc_mensajes)
+        response = self._invocar_seguro(mensajes, modelo_id, temperatura, max_tokens)
         _log_respuesta_cruda("texto", modelo_id, response)
 
         # response es un AIMessage
@@ -113,11 +140,8 @@ class OpenAiCompatProviderAdapter(PuertoProveedorLLM):
         # JSON truncado ("Could not parse response content as the length limit
         # was reached"). El _parse() de cada paso ya extrae el JSON por regex y
         # tolera texto alrededor, así que basta con pedirlo en el prompt.
-        llm = self._crear_cliente(modelo_id, temperatura, max_tokens)
-        lc_mensajes = _convertir_mensajes(mensajes)
-
         logger.debug(f"[OpenAI Compat] Generando JSON con modelo: {modelo_id}")
-        response = llm.invoke(lc_mensajes)
+        response = self._invocar_seguro(mensajes, modelo_id, temperatura, max_tokens)
         _log_respuesta_cruda("json", modelo_id, response)
 
         return str(response.content)
