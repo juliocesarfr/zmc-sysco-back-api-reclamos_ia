@@ -189,6 +189,7 @@ app.add_middleware(
         "http://localhost:4200",
         "http://127.0.0.1:4200",
         "http://localhost:5000",
+        "https://yumi.corefk.com",
         "https://asistente-reclamos-emapa.vercel.app",
         "https://asistente-reclamos-emapa-ng.vercel.app",
         "https://comercial.emapasanmartin.com:8443",
