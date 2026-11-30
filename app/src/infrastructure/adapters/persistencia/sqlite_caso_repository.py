@@ -23,6 +23,10 @@ from app.src.application.services.informe.artefactos import (
     ORIGEN_GENERADO, artefactos_actuales, firma, origen_de, tipo_resumen,
 )
 from app.src.core.model.conciliacion import Conciliacion
+from app.src.core.model.estadisticas import (
+    AgrupacionAtenciones, AtencionesUsuario, DatosAtenciones,
+    PuntoAtenciones, TotalesAtenciones,
+)
 from app.src.core.model.informe_atencion import (
     BloqueMedio, InformeAtencion, MotivoEvaluacion, ObjetivoInvestigacion,
     ProblemaNormado,
@@ -596,6 +600,65 @@ class SqliteCasoRepository:
     # ------------------------------------------------------------------ #
     # Lectura
     # ------------------------------------------------------------------ #
+    def consultar_atenciones(
+        self, desde_utc: str, hasta_utc_exclusivo: str,
+        agrupacion: AgrupacionAtenciones,
+    ) -> DatosAtenciones:
+        # Solo expresiones propias, nunca SQL procedente del cliente.
+        periodos = {
+            "dia": "date(actualizado_en, '-5 hours')",
+            "semana": "date(actualizado_en, '-5 hours', '-6 days', 'weekday 1')",
+            "mes": "date(actualizado_en, '-5 hours', 'start of month')",
+        }
+        periodo = periodos[agrupacion]
+        params = (ESTADO_FINALIZADO, desde_utc, hasta_utc_exclusivo)
+        filtro = "estado = ? AND actualizado_en >= ? AND actualizado_en < ?"
+        with self._lock:
+            # Una instantánea para que totales, serie y usuarios concuerden
+            # incluso si otro escritor confirma un caso durante la consulta.
+            self._con.execute("BEGIN")
+            try:
+                totales = self._con.execute(
+                    f"SELECT COUNT(*) AS finalizadas, COUNT(DISTINCT codreclamo) AS unicos, "
+                    "(SELECT COUNT(*) FROM casos WHERE estado = ?) AS abiertas "
+                    f"FROM casos WHERE {filtro}",
+                    (ESTADO_ABIERTO, *params),
+                ).fetchone()
+                serie = self._con.execute(
+                    f"SELECT {periodo} AS periodo, COUNT(*) AS finalizadas, "
+                    f"COUNT(DISTINCT codreclamo) AS unicos FROM casos WHERE {filtro} "
+                    "GROUP BY periodo ORDER BY periodo",
+                    params,
+                ).fetchall()
+                usuarios = self._con.execute(
+                    "WITH actividad AS ("
+                    "SELECT NULLIF(TRIM(creado_por), '') AS usuario, codreclamo, "
+                    "CASE WHEN estado = ? THEN 1 ELSE 0 END AS abierta, "
+                    "CASE WHEN estado = ? THEN 1 ELSE 0 END AS finalizada "
+                    f"FROM casos WHERE estado = ? OR ({filtro})"
+                    ") SELECT usuario, SUM(finalizada) AS finalizadas, "
+                    "COUNT(DISTINCT CASE WHEN finalizada = 1 THEN codreclamo END) AS unicos, "
+                    "SUM(abierta) AS abiertas FROM actividad GROUP BY usuario "
+                    "ORDER BY finalizadas DESC, abiertas DESC, usuario COLLATE NOCASE",
+                    (ESTADO_ABIERTO, ESTADO_FINALIZADO, ESTADO_ABIERTO, *params),
+                ).fetchall()
+            except BaseException:
+                self._con.execute("ROLLBACK")
+                raise
+            else:
+                self._con.execute("COMMIT")
+        return DatosAtenciones(
+            totales=TotalesAtenciones(totales["finalizadas"], totales["unicos"], totales["abiertas"]),
+            serie_temporal=[
+                PuntoAtenciones(datetime.fromisoformat(f["periodo"]).date(), f["finalizadas"], f["unicos"])
+                for f in serie
+            ],
+            por_usuario=[
+                AtencionesUsuario(f["usuario"], f["finalizadas"], f["unicos"], f["abiertas"])
+                for f in usuarios
+            ],
+        )
+
     def cargar_abiertos(self) -> list[InformeAtencion]:
         with self._lock:
             casos = self._con.execute(

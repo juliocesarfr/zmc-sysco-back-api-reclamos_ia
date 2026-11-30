@@ -31,6 +31,8 @@ from app.src.infrastructure.api_rest.conciliacion import router as conciliacion_
 from app.src.infrastructure.api_rest.resolucion import router as resolucion_router
 from app.src.infrastructure.api_rest.reclamos import router as reclamos_router
 from app.src.infrastructure.api_rest.evidencias import router as evidencias_router
+from app.src.infrastructure.api_rest.estadisticas import router as estadisticas_router
+from app.src.application.services.administracion.estadisticas_service import EstadisticasAtencionesService
 from app.src.infrastructure.api_rest.normativa_documentos import router as normativa_documentos_router
 from app.src.infrastructure.api_rest.normativa_articulos import router as normativa_articulos_router
 from app.src.infrastructure.api_rest.normativa_busqueda import router as normativa_busqueda_router
@@ -121,6 +123,7 @@ async def lifespan(_app: FastAPI):
     """Conecta los repositorios y los cierra también si el arranque falla."""
     repo = None
     base_inferencia = iniciar_configuracion_inferencia(_app)
+    _app.state.servicio_estadisticas = None
     try:
         skills = repositorio_skills()
         errores_skills = skills.errores()
@@ -132,6 +135,7 @@ async def lifespan(_app: FastAPI):
             ruta = settings.yumi_db_path.strip() or str(_RUTA_DB_POR_DEFECTO)
             repo = SqliteCasoRepository(ruta)
             recuperados = informe_store.configurar_persistencia(repo)
+            _app.state.servicio_estadisticas = EstadisticasAtencionesService(repo)
             logging.getLogger("main").info(
                 "Memoria del caso en %s | atenciones abiertas recuperadas=%d", ruta, recuperados,
             )
@@ -151,6 +155,7 @@ async def lifespan(_app: FastAPI):
     finally:
         try:
             constructor_contexto.configurar(registro=None)
+            _app.state.servicio_estadisticas = None
             if repo is not None:
                 try:
                     informe_store.persistir_cambios()
@@ -203,6 +208,7 @@ app.include_router(conciliacion_router)
 app.include_router(resolucion_router)
 app.include_router(reclamos_router)
 app.include_router(evidencias_router)
+app.include_router(estadisticas_router)
 app.include_router(normativa_documentos_router)
 app.include_router(normativa_articulos_router)
 app.include_router(normativa_busqueda_router)

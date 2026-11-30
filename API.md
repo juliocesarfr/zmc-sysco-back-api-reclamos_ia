@@ -15,6 +15,47 @@ no muestra.
 
 ## 1. Introducción
 
+### Estadísticas de atenciones
+
+`GET /admin/estadisticas/resumen?desde=2026-11-01&hasta=2026-11-30&agrupacion=dia`
+
+Requiere sesión SYSCO y el permiso administrativo existente
+`administrar_inferencia`, igual que la página actual de Estadísticas.
+No requiere una selección de inferencia activa ni llama a ningún proveedor.
+
+- `desde` y `hasta`: fechas inclusivas en horario de Lima (UTC-05:00).
+  Sin `hasta`, se usa hoy; sin `desde`, el primer día del mes de `hasta`.
+  El intervalo máximo es de 3660 días.
+- `agrupacion`: `dia`, `semana` (desde el lunes) o `mes` calendario.
+  Se incluyen períodos sin finalizaciones con cero. El primer/último período
+  puede ser parcial: solo se cuentan fechas dentro del intervalo solicitado.
+- `totales`: `atenciones_finalizadas`, `reclamos_unicos` y `en_atencion`.
+- `serie_temporal`: `periodo` (inicio del día, semana o mes),
+  `atenciones_finalizadas` y `reclamos_unicos`.
+- `por_usuario`: `usuario`, `atenciones_finalizadas`, `reclamos_unicos`
+  y `en_atencion`. `usuario: null` reúne los registros sin creador conocido.
+- `criterios`: explicita las fuentes y límites de estas métricas.
+- `generado_en`: instante UTC de preparación de la respuesta.
+
+Una atención finalizada es una fila de `casos` con `estado = finalizado`;
+se usa `actualizado_en` como fecha de cierre porque la base actual no tiene
+un hito de confirmación independiente. Esto mide cierres en Yumi y no acredita
+que el reclamo se haya resuelto o registrado en SYSCO. Una reapertura puede
+crear otra atención del mismo reclamo; `reclamos_unicos` deduplica por
+`codreclamo` dentro de cada total, período o usuario, por lo que estos valores
+únicos no necesariamente son aditivos entre grupos.
+
+El usuario se obtiene de `creado_por`: es quien abrió la atención, no una
+asignación actual verificada. `en_atencion` es la carga abierta actual, sin
+filtrar por las fechas del período; por ello también aparecen usuarios que
+solo tienen casos abiertos. No indica presencia o conexión en este momento.
+Los resultados abarcan la base de casos de esta instalación.
+
+La respuesta lleva `Cache-Control: no-store`. Devuelve `401` sin sesión,
+`403` sin permiso administrativo, `422` para filtros inválidos y `503` si
+la persistencia de casos está desactivada. Solo realiza consultas sobre
+las tablas existentes: no agrega migraciones, seguimiento de fases ni costos.
+
 El backend expone dos procesos de negocio independientes:
 
 1. **Atención de Reclamos** — flujo orquestado de varios pasos: buscar el
