@@ -127,7 +127,7 @@ class PreTecnicoOperacionalService:
             # El orden visual conserva los valores dentro de presi?n, observaciones y conclusiones.
             # Las filas con casillas se sustituyen por respuestas resueltas geom?tricamente.
             inicio = re.search(r"REPORTE\s+DE\s+INTERRUPCIONES", texto, re.I)
-            fin = re.search(r"Reporte\s+de\s+presi[o?]n", texto, re.I)
+            fin = re.search(r"Reporte\s+de\s+presi[oó]n", texto, re.I)
             if inicio is None or fin is None or fin.start() <= inicio.start():
                 raise ValueError("El formulario no contiene los l?mites esperados de los reportes operacionales.")
             respuestas = [f"{etiqueta}: {_respuesta_casilla(pagina, etiqueta, opciones)}."
