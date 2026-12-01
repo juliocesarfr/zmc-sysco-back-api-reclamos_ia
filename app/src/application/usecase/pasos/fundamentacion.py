@@ -11,6 +11,7 @@ Dado un ProblemaNormado detectado en un medio probatorio:
 import json
 import re
 import logging
+from app.src.application.services.informe.regimen_consumo import actualizar_regimen_consumo, situacion_categoria, contexto_categoria
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.application.services.llm.llm_router_service import LlmRouterService, MODELO_EXTERNO_DEFAULT
 from app.src.application.services.rag.retriever import Retriever
@@ -197,6 +198,7 @@ def situacion_del_caso(informe) -> dict:
     - atipico: el consumo del mes reclamado es atípico (True/False) o no se sabe (None);
     - con_medidor: la conexión tiene medidor (facturada por lectura o con tarjeta de lecturas);
     - medidor_reciente: hubo instalación o cambio de medidor."""
+    actualizar_regimen_consumo(informe)
     atipico = con_medidor = None
     medidor_reciente = False
     for bloque in getattr(informe, "bloques", None) or []:
@@ -210,7 +212,10 @@ def situacion_del_caso(informe) -> dict:
                 con_medidor = True
             elif h.tipo in ("medidorReciente", "errorReinstalacion"):
                 medidor_reciente = True
-    return {"atipico": atipico, "con_medidor": con_medidor, "medidor_reciente": medidor_reciente}
+    categoria = situacion_categoria(informe)
+    return {"atipico": atipico, "con_medidor": con_medidor, "medidor_reciente": medidor_reciente,
+            "regimen_residencial": categoria["regimen_residencial"],
+            "categorias_por_periodo": categoria["categorias_por_periodo"]}
 
 
 def premisa_no_cumplida(articulo: dict, situacion: dict | None) -> str | None:
@@ -223,6 +228,9 @@ def premisa_no_cumplida(articulo: dict, situacion: dict | None) -> str | None:
     numeral = str(articulo.get("numeral") or "")
     article = str(articulo.get("article") or "")
     inicio = " ".join((articulo.get("texto") or "")[:220].lower().split())
+    if ("regimen_residencial" in situacion and situacion["regimen_residencial"] is not True
+            and article == "92" and numeral in ("92.2", "92.3", "92.4")):
+        return "no se acredita clase residencial para aplicar el régimen de atípicos (RC 92.1)"
     if (situacion.get("atipico") is False and article == "92"
             and numeral in ("92.2", "92.3", "92.4")):
         return "régimen de consumo atípico y el mes reclamado no es atípico"
@@ -322,6 +330,8 @@ class PasoFundamentacion:
                 atipico = situacion.get("atipico")
             if atipico is not None:
                 concepto_general = CONSULTA_MES_RECLAMADO[bool(atipico)]
+            if situacion and situacion.get("regimen_residencial") is False:
+                concepto_general = "facturación por diferencia de lecturas, clase no residencial; ámbito residencial del artículo 92.1"
         concepto_especifico = _concepto(problema.detalle)
         # El concepto específico va primero (mayor peso semántico); luego el
         # concepto general del grupo, y por último el motivo del reclamo, que
@@ -354,7 +364,7 @@ class PasoFundamentacion:
         if self.metodo != "indice" or not problemas:
             return {}
         validos = self.catalogo.ids_articulos()
-        estado = []
+        estado = [contexto_categoria(situacion)] if contexto_categoria(situacion) else []
         if situacion and situacion.get("atipico") is not None:
             estado.append("el consumo del mes reclamado ES atípico" if situacion["atipico"]
                           else "el consumo del mes reclamado NO es atípico")
@@ -785,7 +795,7 @@ class PasoFundamentacion:
             f"{payload[i]['texto']}"
             for j, i in enumerate(candidatos)
         )
-        hechos_caso = []
+        hechos_caso = [contexto_categoria(situacion)] if contexto_categoria(situacion) else []
         if situacion and situacion.get("atipico") is not None:
             hechos_caso.append("el consumo del mes reclamado ES atípico" if situacion["atipico"]
                                else "el consumo del mes reclamado NO es atípico")

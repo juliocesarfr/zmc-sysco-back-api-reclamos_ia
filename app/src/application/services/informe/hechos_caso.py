@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from app.src.core.model.informe_atencion import InformeAtencion, ProblemaNormado
+from app.src.application.services.informe.regimen_consumo import actualizar_regimen_consumo, situacion_categoria, contexto_categoria
 
 FUENTE_MOTIVO = "reclamo.motivo"
 
@@ -109,6 +110,7 @@ def _es_consumo_medido(informe: InformeAtencion) -> bool:
 
 
 def hechos_del_caso(informe: InformeAtencion) -> list[ProblemaNormado]:
+    actualizar_regimen_consumo(informe)
     hechos: list[ProblemaNormado] = []
     alegacion = alegacion_discontinuidad(informe.motivo)
     if alegacion:
@@ -127,6 +129,13 @@ def hechos_del_caso(informe: InformeAtencion) -> list[ProblemaNormado]:
                     valor={"medio": medio_id, "condicion": condicion},
                 ))
 
+    situacion = situacion_categoria(informe)
+    if situacion["categorias_por_periodo"]:
+        hechos.append(ProblemaNormado(
+            tipo="regimenConsumo", clase="constatacion",
+            detalle=contexto_categoria(situacion), fuente="caso.categoria_por_periodo",
+            valor={"residencial": situacion["regimen_residencial"]},
+        ))
     for numero, hecho in enumerate(hechos, start=1):
         hecho.id = f"H-caso-{numero:02d}"
     return hechos

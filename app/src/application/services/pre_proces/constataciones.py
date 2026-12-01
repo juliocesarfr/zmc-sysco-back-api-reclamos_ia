@@ -236,7 +236,7 @@ def _tarjeta_lectura(datos: dict, periodos: list[tuple[int, int]]) -> list[Probl
         atipico = _es_atipico(fila)
         consecutivos, episodio_previo = _racha_atipica(registros, pos)
         if atipico:
-            texto += (". Es un consumo atípico ("
+            texto += (". Hay un indicador de consumo elevado o marca de atípico en SYSCO ("
                       + ("supera en más del 100% al promedio" if _supera_doble(fila)
                          else "figura como consumo atípico en el sistema")
                       + (f"; {consecutivos} meses atípicos consecutivos" if consecutivos > 1 else "")
@@ -252,6 +252,7 @@ def _tarjeta_lectura(datos: dict, periodos: list[tuple[int, int]]) -> list[Probl
                    "supera_100_pct": _supera_doble(fila),
                    "marca_atipico_emapa": _marca_atipico(fila),
                    "atipico": atipico,
+                   "atipico_indicador": atipico,
                    "meses_atipicos_consecutivos": consecutivos,
                    "episodio_atipico_previo_12m": episodio_previo},
         ))

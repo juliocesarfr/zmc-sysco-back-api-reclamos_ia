@@ -3,9 +3,9 @@ id: medio.inspeccion_interna
 tipo: medio
 medio: inspeccion_interna
 titulo: Inspección interna
-version: 4
+version: 5
 estado: borrador
-actualizado: 2026-11-13
+actualizado: 2026-11-30
 validado_por: pendiente
 ---
 
@@ -40,6 +40,11 @@ Art. 45).
 
 ## Criterios de valoración
 
+Las consecuencias del régimen de atípicos del RC 92.3 y 92.4 requieren clase
+residencial en el período reclamado. La ausencia de fugas no concede ese
+beneficio al comercial. Los errores, fugas y obligaciones generales de
+inspección se evalúan por sus propias normas, sin excluir otros fundamentos.
+
 ### FUG-01 · Fuga visible en las instalaciones internas
 - **Estado:** activo
 - **Fuerza:** decisivo
@@ -68,13 +73,16 @@ fuga visible.
 ### FUG-02 · Fuga no visible reparada dentro del plazo
 - **Estado:** activo
 - **Fuerza:** decisivo
-- **Requiere:** fugaNoVisible
+- **Requiere:** fugaNoVisible & regimenConsumo.residencial=true
 - **Fuente:** RC Art. 92.3 (segundo párrafo)
 
 **Por qué importa:** una fuga no visible no es detectable a simple vista. Si el
 usuario la repara dentro de los 15 días calendario que le otorga la empresa, la
 norma traslada el costo de ese consumo extraordinario: los meses afectados se
 facturan por promedio histórico.
+
+Este beneficio del régimen de atípicos requiere clase residencial. No se
+extiende a una unidad comercial por el solo hecho de reparar una fuga.
 
 **Favorece al usuario cuando:** la inspección halló una fuga no visible
 (verificada cerrando todos los puntos de agua con el medidor aún registrando) y
@@ -92,7 +100,7 @@ acompañarlo, pero no lo prueba por sí solo.
 ### FUG-03 · Fuga no visible que persiste
 - **Estado:** activo
 - **Fuerza:** decisivo
-- **Requiere:** fugaNoVisible
+- **Requiere:** fugaNoVisible & regimenConsumo.residencial=true
 - **Fuente:** RC Art. 92.3 (segundo párrafo)
 
 **Por qué importa:** si la fuga no visible persiste después del plazo de 15
@@ -112,12 +120,15 @@ la fuga persiste ni que fue reparada: indícalo como dato faltante.
 ### FUG-04 · Inspección interna realizada sin hallar fugas
 - **Estado:** activo
 - **Fuerza:** decisivo
-- **Requiere:** inspeccionInternaRealizada & lecturaMesReclamado.atipico=true
+- **Requiere:** inspeccionInternaRealizada & lecturaMesReclamado.atipico=true & regimenConsumo.residencial=true
 - **Fuente:** RC Art. 92.3 (tercer párrafo)
 
 **Por qué importa:** en un consumo atípico, si la inspección no revela fugas no
 hay una causa en el predio que explique el exceso; la norma dispone facturar
 por promedio histórico.
+
+La ausencia de fugas en un comercial no habilita este criterio: el régimen
+del RC 92.1 solo corresponde a la clase residencial.
 
 **Favorece al usuario cuando:** el mes reclamado es atípico (ATI-01) y la
 inspección interna se realizó sin hallar fugas.

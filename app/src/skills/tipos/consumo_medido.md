@@ -4,9 +4,9 @@ tipo: tipo_reclamo
 codigos_tipo_reclamo: ["001"]
 clasificaciones: ["A1"]
 titulo: A1. Consumo medido
-version: 5
+version: 6
 estado: borrador
-actualizado: 2026-11-20
+actualizado: 2026-11-30
 validado_por: pendiente
 ---
 
@@ -46,6 +46,15 @@ errores de lectura y factores distorsionantes mediante inspecciones (RC,
 Art. 92.2).
 
 ## Método de decisión
+
+Comprueba primero la categoría del período. Comercial y Otros, Industrial y
+Estatal son no residenciales y no reciben el beneficio de atípicos del RC 92.
+Una marca de SYSCO o superar el doble del promedio no acredita ese régimen.
+Si falta la clase o es contradictoria, requiere verificación. Para residenciales
+comprueba también el umbral de dos asignaciones: no se presume del incremento.
+Un comercial puede resultar FUNDADO por otra causa acreditada, como un error
+de lectura o una prueba obligatoria no actuada; no concluyas INFUNDADO solo
+por la exclusión del régimen residencial.
 
 Razona como lo haría un analista de reclamos, en este orden:
 
@@ -113,6 +122,3 @@ omitieron por falta de datos.
 
 - ¿Qué medios del Anexo 3 considera EMAPA indispensables en la práctica? (Por
   ejemplo, ¿un reclamo sin informe técnico operacional siempre es fundado?)
-- Clase no residencial: el régimen de consumo atípico del RC, Art. 92 solo se
-  aplica a la clase residencial. ¿Cómo se analiza un consumo elevado en un
-  predio comercial?

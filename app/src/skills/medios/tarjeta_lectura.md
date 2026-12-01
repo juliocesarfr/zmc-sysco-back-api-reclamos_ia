@@ -3,9 +3,9 @@ id: medio.tarjeta_lectura
 tipo: medio
 medio: tarjeta_lectura
 titulo: Tarjeta de lecturas
-version: 4
+version: 5
 estado: borrador
-actualizado: 2026-11-13
+actualizado: 2026-11-30
 validado_por: pendiente
 ---
 
@@ -18,6 +18,11 @@ del histórico de lecturas que la empresa debe presentar en todo reclamo por
 consumo medido (RGR, Anexo 3, B.1.1).
 
 ## Cómo leerlo
+
+- La marca de atípico de SYSCO es un dato del sistema comercial, no acredita
+  el régimen del RC 92.1. Ese régimen requiere clase residencial y las dos
+  condiciones de volumen. Para comerciales describe el incremento sin
+  atribuir el beneficio residencial. No supongas una categoría desconocida.
 
 - Céntrate en el mes o meses reclamados y en sus antecedentes dentro de la
   ventana de análisis. No describas todos los meses.
@@ -45,7 +50,7 @@ consumo medido (RGR, Anexo 3, B.1.1).
 ### ATI-01 · Consumo atípico en el mes reclamado
 - **Estado:** por_confirmar
 - **Fuerza:** decisivo
-- **Requiere:** lecturaMesReclamado.atipico=true
+- **Requiere:** lecturaMesReclamado.atipico=true & regimenConsumo.residencial=true
 - **Fuente:** RC Art. 92.1 a 92.4; criterio del especialista (13/11/2026)
 - **Pendiente:** confirmar que "atípico es fundado" se refiere al caso en que la inspección no halló fugas o no se realizó por causa de la empresa (RC Art. 92.3 y 92.4).
 
@@ -84,7 +89,7 @@ también puede figurar en las inspecciones.
 ### ATI-02 · Límite de la facturación por promedio en consumos atípicos
 - **Estado:** por_confirmar
 - **Fuerza:** indicio
-- **Requiere:** lecturaMesReclamado.atipico=true
+- **Requiere:** lecturaMesReclamado.atipico=true & regimenConsumo.residencial=true
 - **Fuente:** RC Art. 92.3 (párrafos finales); criterio del especialista ("hasta por 12 meses consecutivos", 13/11/2026)
 - **Pendiente:** confirmar que el "hasta por 12 meses" del especialista corresponde a este límite.
 

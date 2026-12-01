@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 from app.src.application.services.informe.evidencias import evento_evidencias
 from app.src.application.services.informe.informe_store import informe_store
-from app.src.application.usecase.pasos.fundamentacion import PasoFundamentacion, situacion_del_caso
+from app.src.application.usecase.pasos.fundamentacion import PasoFundamentacion, situacion_del_caso, premisa_no_cumplida
 from app.src.infrastructure.adapters.qdrant_adapter import QdrantAdapter
 from app.src.infrastructure.api_rest.schemas.investigacion import InformeRequest
 
@@ -85,6 +85,7 @@ def _aplicar_seleccion_manual(informe, seleccion) -> list[tuple]:
     `seleccionado` y fija los artículos curados provistos. Devuelve una lista de
     tuplas (problema, needs_rag), donde needs_rag=True si el item no trajo
     artículos (problema recién marcado, hay que recuperarlos)."""
+    situacion = situacion_del_caso(informe)
     _limpiar_seleccion(informe)
     idx: dict[tuple[str, str], object] = {}
     for bloque in informe.bloques:
@@ -105,6 +106,9 @@ def _aplicar_seleccion_manual(informe, seleccion) -> list[tuple]:
             pares.append((problema, True))
         else:
             problema.articulos = [a.model_dump() for a in item.articulos]
+            for articulo in problema.articulos:
+                if premisa_no_cumplida(articulo, situacion):
+                    articulo["aplica"] = False
             pares.append((problema, False))
     return pares
 

@@ -33,6 +33,7 @@ from app.src.application.services.informe.artefactos import (
 from app.src.application.services.informe.hechos import asegurar_ids_hechos, asignar_ids_bloque
 from app.src.core.model.informe_atencion import InformeAtencion, BloqueMedio
 from app.src.core.model.reclamo import Reclamo
+from app.src.application.services.informe.regimen_consumo import actualizar_regimen_consumo
 from app.src.core.model.conciliacion import Conciliacion
 
 logger = logging.getLogger("services.informe_store")
@@ -101,6 +102,7 @@ class InformeAtencionStore:
                 return 0
             recuperados = repo.cargar_abiertos()
             for informe in recuperados:
+                actualizar_regimen_consumo(informe)
                 self._data[informe.reclamo] = informe
                 self._huellas[informe.reclamo] = self._huella(informe)
         logger.info("[INFORME_STORE] Persistencia activa; atenciones recuperadas=%d", len(recuperados))
@@ -465,6 +467,7 @@ class InformeAtencionStore:
             informe.bloques = ordenar_bloques([
                 *(b for b in informe.bloques if b.medio_id != bloque.medio_id), bloque,
             ])
+            actualizar_regimen_consumo(informe)
             if origen_resumen:
                 marcar_origen(informe, tipo_resumen(bloque.medio_id), origen_resumen)
             self._persistir_locked(informe)

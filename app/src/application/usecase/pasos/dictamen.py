@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.application.services.informe.hechos_caso import hechos_del_caso
+from app.src.application.services.informe.regimen_consumo import situacion_categoria
 from app.src.application.services.llm.llm_router_service import MODELO_EXTERNO_DEFAULT
 from app.src.core.model.informe_atencion import InformeAtencion, MotivoEvaluacion, ProblemaNormado
 from app.src.core.model.skill import Criterio
@@ -355,7 +356,25 @@ class PasoDictamen:
         self.model_id = model or MODELO_EXTERNO_DEFAULT
 
     def dictaminar(self, informe: InformeAtencion) -> Dictamen:
+        # hechos_del_caso actualiza el ámbito tarifario de los hechos incluso
+        # cuando proceden de una atención guardada antes de esta corrección.
         hechos_caso = hechos_del_caso(informe)
+        situacion = situacion_categoria(informe)
+        if (situacion["regimen_residencial"] is None and any(
+                (h.valor or {}).get("atipico_indicador") is True
+                for h in situacion["lecturas"])):
+            return Dictamen(
+                veredicto=None, estado="requiere_revision",
+                motivos=[MotivoEvaluacion(
+                    codigo="CATEGORIA_REQUIERE_REVISION",
+                    descripcion=("Hay indicadores de consumo elevado, pero la categoría "
+                                 "es desconocida, contradictoria o cambia de clase entre "
+                                 "los períodos reclamados."),
+                    accion_necesaria=("Verificar la categoría de cada período y evaluar "
+                                      "por separado los meses de clases diferentes."),
+                )],
+                hechos_caso=[asdict(h) for h in hechos_caso],
+            )
         hechos = {h.id: h for b in informe.bloques for h in b.hechos if h.id}
         hechos.update({h.id: h for h in hechos_caso})
 
