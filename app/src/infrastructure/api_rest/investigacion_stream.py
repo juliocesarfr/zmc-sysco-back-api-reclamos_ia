@@ -13,6 +13,7 @@ separó el archivo por tamaño (streaming vs. sync)."""
 import time
 import json
 import logging
+from app.src.application.services.pre_proces.hechos_tecnico_operacional import datos_para_cliente
 import shutil
 import uuid
 from pathlib import Path
@@ -133,7 +134,7 @@ async def tecnico_operacional_stream(
                 "evento": "preprocesamiento",
                 "medio_id": medio_id,
                 "medio_nombre": medio_nombre,
-                "datos": datos,
+                "datos": datos_para_cliente(datos, constataciones),
                 "problemas": [],
                 "constataciones": [
                     ProblemaNormadoSchema(**vars(c)).model_dump() for c in constataciones

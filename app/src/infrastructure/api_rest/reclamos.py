@@ -1,4 +1,5 @@
 import logging
+from app.src.application.services.pre_proces.hechos_tecnico_operacional import datos_para_cliente
 import time
 from dataclasses import asdict
 
@@ -72,7 +73,9 @@ def _estado_informe(informe) -> dict:
                 medio_nombre=medio["nombre"],
                 fase="ok" if bloque else "pendiente",
                 resumen=bloque.resumen if bloque else "",
-                datos=bloque.entidad if bloque else None,
+                datos=(datos_para_cliente(bloque.entidad, bloque.constataciones)
+                       if bloque and bloque.medio_id == "tecnico_operacional"
+                       else bloque.entidad if bloque else None),
                 problemas=(
                     [asdict(problema) for problema in bloque.problemas]
                     if bloque else []
@@ -503,7 +506,7 @@ async def abrir_atencion(
         **completo.model_dump(),
         estado=estado,
         datos=datos,
-        evidencias=construir_evidencias(informe),
+        evidencias=construir_evidencias(informe, incluir_resumen=False),
     )
 
 
@@ -533,7 +536,8 @@ def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
             medio_id=b.medio_id,
             medio_nombre=b.medio_nombre,
             resumen=b.resumen,
-            datos=b.entidad,
+            datos=(datos_para_cliente(b.entidad, b.constataciones)
+                   if b.medio_id == "tecnico_operacional" else b.entidad),
             problemas=[ProblemaNormadoSchema(**vars(p)) for p in b.problemas],
             constataciones=[ProblemaNormadoSchema(**vars(c)) for c in b.constataciones],
         )

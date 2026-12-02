@@ -16,12 +16,12 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
-from app.src.application.services.informe.evidencias import construir_evidencias
+from app.src.application.services.informe.evidencias import construir_evidencias, construir_resumen
 from app.src.application.services.informe.fotos_evidencia import FotosEvidenciaService
 from app.src.application.services.informe.informe_store import informe_store
 from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
 from app.src.infrastructure.api_rest.deps import usar_token_emapa, requerir_token_emapa
-from app.src.infrastructure.api_rest.schemas.evidencias import EvidenciasResponse, FotosEvidenciaResponse
+from app.src.infrastructure.api_rest.schemas.evidencias import EvidenciasResponse, FotosEvidenciaResponse, ResumenEvidenciasResponse
 
 logger = logging.getLogger("api.evidencias")
 from app.src.infrastructure.api_rest.sesion import requerir_sesion_emapa
@@ -36,13 +36,19 @@ def _informe_o_404(codreclamo: str):
     return informe
 
 
-@router.get("/{codreclamo}/evidencias", response_model=EvidenciasResponse)
-async def obtener_evidencias(codreclamo: str) -> EvidenciasResponse:
+@router.get("/{codreclamo}/evidencias", response_model=EvidenciasResponse, response_model_exclude_unset=True)
+async def obtener_evidencias(codreclamo: str, incluir_resumen: bool = Query(True)) -> EvidenciasResponse:
     """Serie de consumo mensual, indicadores del mes reclamado, lecturas,
     resultados de las inspecciones, línea de tiempo y verificaciones
     determinantes, a partir de los medios ya analizados en memoria."""
     informe = _informe_o_404(codreclamo)
-    return EvidenciasResponse(**construir_evidencias(informe))
+    return EvidenciasResponse(**construir_evidencias(informe, incluir_resumen=incluir_resumen))
+
+
+@router.get("/{codreclamo}/evidencias/resumen", response_model=ResumenEvidenciasResponse)
+async def obtener_resumen_evidencias(codreclamo: str) -> ResumenEvidenciasResponse:
+    """Estado actual del panel Resumen, consultado cuando se muestra."""
+    return ResumenEvidenciasResponse(**construir_resumen(_informe_o_404(codreclamo)))
 
 
 @router.get("/{codreclamo}/evidencias/fotos", response_model=FotosEvidenciaResponse)

@@ -4,9 +4,9 @@ Los criterios VPA-01, VPA-02, INT-01 y OPE-01 necesitan saber, del sector del
 predio: si el servicio es continuo o restringido, si hubo interrupciones en el
 periodo reclamado y si existe una válvula de purga de aire (VPA) operativa.
 
-- **Formulario:** las casillas ya vienen resueltas en el texto extraído
-  ("Existencia de VPA en la zona: No hay VPA."); se leen con reglas.
-- **Narrativo** (y lo que el formulario no trae, como el horario): un
+- **Formulario:** el preprocesador devuelve casillas y horarios estructurados,
+  sin LLM. Los datos antiguos se recuperan mediante reglas sobre el texto.
+- **Narrativo:** un
   extractor con LLM devuelve cada campo con la cita literal del informe. Si la
   cita no aparece en el texto, el campo queda "no determinado": el modelo no
   puede afirmar algo que el informe no dice.
@@ -23,6 +23,7 @@ import unicodedata
 
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.core.model.informe_atencion import ProblemaNormado
+from app.src.application.services.pre_proces.pre_tecnico_operacional import campo_horario, identificacion_desde_texto
 
 logger = logging.getLogger("services.hechos_tecnico_operacional")
 
@@ -63,7 +64,7 @@ def _campo(valor=None, cita: str | None = None, **extra) -> dict:
 def campos_desde_formulario(texto: str) -> dict[str, dict]:
     """Lee las casillas del formulario. Una casilla "No determinada" (sin X
     legible o con varias marcas) queda con valor None."""
-    campos: dict[str, dict] = {}
+    campos: dict[str, dict] = {"horario": campo_horario(texto)}
     for nombre, (patron, opciones) in _CASILLAS.items():
         encontrado = re.search(patron, texto or "", re.IGNORECASE)
         if not encontrado:
@@ -178,17 +179,47 @@ def construir_hechos(campos: dict[str, dict]) -> list[ProblemaNormado]:
 def extraer_hechos(datos: dict, llm_router=None, modelo_id: str | None = None,
                    codreclamo: str | None = None) -> list[ProblemaNormado]:
     """Hechos del informe a partir de ``asdict(InformeTecnicoOperacional)``.
-    Sin LLM, solo se usan las casillas del formulario. Nunca interrumpe el
+    Los formularios se resuelven sin LLM. Nunca interrumpe el
     análisis: ante un error, devuelve los hechos que se pudieron determinar."""
     texto = datos.get("texto_extraido") or ""
+    if datos.get("formato") == "formulario":
+        # Los campos se leen una sola vez desde el PDF. Los informes guardados
+        # antes de incorporar campos_formulario conservan la lectura por texto.
+        campos = datos.get("campos_formulario") or campos_desde_formulario(texto)
+        return construir_hechos(campos)
     campos: dict[str, dict] = {}
     if llm_router is not None and texto:
         try:
             campos.update(campos_con_llm(texto, llm_router, modelo_id, codreclamo))
         except Exception:  # noqa: BLE001
             logger.exception("[OPERACIONAL] Falló el extractor; se usan solo las casillas")
-    # Las casillas del formulario son deterministas: prevalecen sobre el LLM.
-    if datos.get("formato") == "formulario":
-        campos.update({k: v for k, v in campos_desde_formulario(texto).items() if v["valor"] is not None
-                       or k not in campos})
     return construir_hechos(campos)
+
+
+def datos_para_cliente(datos: dict | None, constataciones=()) -> dict:
+    """JSON de presentación; conserva el texto original solo en el servidor.
+
+    También adapta registros anteriores sin volver a consultar el PDF o al LLM.
+    No modifica la entidad persistida ni los hechos aceptados.
+    """
+    datos = datos or {}
+    texto = datos.get("texto_extraido") or ""
+    salida = {k: v for k, v in datos.items() if k != "texto_extraido"}
+    salida["identificacion"] = datos.get("identificacion") or identificacion_desde_texto(texto)
+    campos = datos.get("campos_formulario")
+    if not campos:
+        if datos.get("formato") == "formulario":
+            campos = campos_desde_formulario(texto)
+        else:
+            campos = {}
+            for hecho in constataciones:
+                valor = hecho.valor or {}
+                if hecho.tipo == "horarioAbastecimiento":
+                    campos["horario"] = {"valor": valor.get("horario"), "continuo": valor.get("continuo")}
+                elif hecho.tipo == "interrupcionesPeriodo":
+                    campos["interrupciones"] = {"valor": valor.get("hubo")}
+                elif hecho.tipo == "vpaZona":
+                    campos["vpa_existe"] = {"valor": valor.get("existe")}
+                    campos["vpa_operativa"] = {"valor": valor.get("operativa")}
+    salida["campos_formulario"] = campos
+    return salida

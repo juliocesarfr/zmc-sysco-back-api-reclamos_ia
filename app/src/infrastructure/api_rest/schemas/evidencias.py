@@ -188,6 +188,14 @@ class DisponibilidadEvidencias(BaseModel):
     inspeccion_interna: bool = False
 
 
+class ResumenEvidenciasResponse(BaseModel):
+    codreclamo: str
+    veredicto: str | None = None
+    verificaciones: list[Verificacion] = Field(default_factory=list)
+    linea_tiempo: list[Hito] = Field(default_factory=list)
+    conclusion: ConclusionEvidencia | None = None
+
+
 class EvidenciasResponse(BaseModel):
     codreclamo: str
     suministro: str | None = None

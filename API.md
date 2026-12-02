@@ -1054,6 +1054,36 @@ parsing por `\n`), no con `response.json()`.
 {"evento": "evidencias", "paso": "<medio_id>", "evidencias": {...}}
 ```
 
+Para `tecnico_operacional`, `datos` entrega el JSON de presentación:
+
+```json
+{
+  "identificacion": {
+    "numero_informe": "3456",
+    "codigo_reclamo": "252596",
+    "suministro": "3712",
+    "fecha_informe": "28/10/2026",
+    "titular": "Nombre consignado en el PDF",
+    "meses_reclamados": "AGOSTO-2026, SETIEMBRE-2026"
+  },
+  "campos_formulario": {
+    "horario": {"valor": "3:30 A 7:40 - 19:20 A 20:20", "continuo": false},
+    "interrupciones": {"valor": false},
+    "vpa_existe": {"valor": true},
+    "vpa_operativa": {"valor": true}
+  }
+}
+```
+
+También conserva los metadatos del documento, URL de vista previa y evidencias
+de cada campo que estén disponibles. Los valores no determinados son `null`.
+La identificación corresponde al PDF, no se sustituye por la del reclamo abierto.
+La misma representación se usa al recuperar la atención y consultar evidencias.
+`texto_extraido` permanece en la entidad interna para el análisis y respaldo;
+no se incluye en estas respuestas del informe operacional.
+Esta versión solo muestra los campos: todavía no incorpora un endpoint de
+corrección ni regenera la interpretación mediante una edición del usuario.
+
 **`POST /investigacion/fundamentar-normativa/stream`** emite, a medida que se
 producen, la selección de hallazgos determinantes, sus artículos y el párrafo
 final de fundamentación:
@@ -1214,3 +1244,22 @@ al seleccionar el modelo. La validación y guardado de conexiones utilizan la
 revisión de ese proveedor; la selección global conserva su revisión propia.
 La respuesta de la selección incluye `version_proveedor` como referencia
 informativa de la conexión utilizada.
+
+
+### Carga del panel Resumen y evidencias por paso
+
+- `GET /reclamos/{codreclamo}/evidencias/resumen`: devuelve `codreclamo`,
+  `veredicto`, `verificaciones`, `linea_tiempo` y `conclusion` guardados.
+  No consulta SYSCO ni ejecuta inferencia. Se consulta al mostrar Resumen.
+- `GET /reclamos/{codreclamo}/evidencias?incluir_resumen=false`: recupera los
+  datos de medios sin veredicto, verificaciones ni línea de tiempo generales.
+- El GET de evidencias sin ese parámetro mantiene la respuesta completa para
+  exportaciones y consumidores que necesitan todo el conjunto.
+- Abrir una atención ya no precarga los campos generales del Resumen.
+- Los streams no incluyen claves comunes: lecturas/facturación envían serie
+  e indicadores; inspecciones, su inspección; cortes, saldo y operacional,
+  únicamente su entrada en `medios`; fundamentación, su fundamentación.
+- Solo el paso `conclusion` actualiza por stream `veredicto`, `verificaciones`
+  y `conclusion`. No incluye la línea de tiempo ni repite la fundamentación.
+- El cliente fusiona `medios` por identificador y conserva el último resultado
+  de conclusión frente a respuestas de consulta anteriores.

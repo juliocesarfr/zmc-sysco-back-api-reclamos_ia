@@ -10,6 +10,7 @@ parte sale vacía y `disponible` lo indica.
 """
 
 import logging
+from app.src.application.services.pre_proces.hechos_tecnico_operacional import datos_para_cliente
 import re
 from dataclasses import asdict
 from datetime import date
@@ -333,15 +334,18 @@ def _hecho(h: ProblemaNormado, medio_id: str | None = None) -> dict:
     }
 
 
-def construir_medios_modelo(informe: InformeAtencion) -> dict:
+def construir_medios_modelo(informe: InformeAtencion, solo_medio: str | None = None) -> dict:
     """Entidad de dominio y hechos (problemas y constataciones) de los medios
     que no tienen una vista propia en el panel (corte, saldo, técnico)."""
     out = {}
     for medio_id in MEDIOS_MODELO:
+        if solo_medio is not None and medio_id != solo_medio:
+            continue
         bloque = next((b for b in informe.bloques if b.medio_id == medio_id), None)
         if not bloque:
             continue
-        entidad = dict(bloque.entidad or {})
+        entidad = (datos_para_cliente(bloque.entidad, bloque.constataciones)
+                   if medio_id == "tecnico_operacional" else dict(bloque.entidad or {}))
         texto = entidad.get("texto_extraido")
         if isinstance(texto, str) and len(texto) > _MAX_TEXTO_EXTRAIDO:
             entidad["texto_extraido"] = texto[:_MAX_TEXTO_EXTRAIDO] + "…"
@@ -403,13 +407,13 @@ def construir_conclusion(informe: InformeAtencion) -> dict:
     }
 
 
-def construir_evidencias(informe: InformeAtencion) -> dict:
+def construir_evidencias(informe: InformeAtencion, incluir_resumen: bool = True) -> dict:
     serie = construir_serie(informe)
     indicadores = calcular_indicadores(serie)
     externa = construir_inspeccion_externa(informe)
     interna = construir_inspeccion_interna(informe)
     r = informe.datos_reclamo
-    return {
+    resultado = {
         "codreclamo": informe.reclamo,
         "suministro": informe.suministro,
         "clasificacion": r.clasificacion_reclamo if r else None,
@@ -417,13 +421,10 @@ def construir_evidencias(informe: InformeAtencion) -> dict:
         "meses_reclamados": r.meses_reclamados if r else None,
         "periodos_reclamados": [f"{MES_ABREV[m - 1]} {a}" for a, m in periodos_reclamados(r.meses_reclamados if r else None)],
         "fecha_recepcion": _fecha_corta(r.fecha_recepcion) if r else None,
-        "veredicto": informe.veredicto,
-        "verificaciones": construir_verificaciones(informe),
         "serie": serie,
         "indicadores": indicadores,
         "inspeccion_externa": externa,
         "inspeccion_interna": interna,
-        "linea_tiempo": construir_linea_tiempo(informe, indicadores, externa, interna),
         "medios": construir_medios_modelo(informe),
         "fundamentacion": construir_fundamentacion(informe),
         "conclusion": construir_conclusion(informe),
@@ -436,35 +437,54 @@ def construir_evidencias(informe: InformeAtencion) -> dict:
     }
 
 
+    if incluir_resumen:
+        resultado.update({
+            "veredicto": informe.veredicto,
+            "verificaciones": construir_verificaciones(informe),
+            "linea_tiempo": construir_linea_tiempo(informe, indicadores, externa, interna),
+        })
+    return resultado
+
+
+def construir_resumen(informe: InformeAtencion) -> dict:
+    """Lectura explícita del resumen; no ejecuta el análisis ni una conclusión."""
+    serie = construir_serie(informe)
+    indicadores = calcular_indicadores(serie)
+    externa = construir_inspeccion_externa(informe)
+    interna = construir_inspeccion_interna(informe)
+    return {
+        "codreclamo": informe.reclamo,
+        "veredicto": informe.veredicto,
+        "verificaciones": construir_verificaciones(informe),
+        "linea_tiempo": construir_linea_tiempo(informe, indicadores, externa, interna),
+        "conclusion": construir_conclusion(informe),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Evidencias por paso (para los streams)
 # ---------------------------------------------------------------------------
-# Cada stream (medio, fundamentación, conclusión) emite, al terminar, solo la
-# parte de las evidencias que su paso pudo cambiar; el front la mezcla con lo
-# que ya tiene y no necesita volver a pedir GET /reclamos/{cod}/evidencias.
-# Las claves "comunes" son baratas y dependen de varios medios a la vez (la
-# línea de tiempo junta fechas de todos; las verificaciones, los objetivos).
-_CLAVES_COMUNES = ("veredicto", "verificaciones", "linea_tiempo", "disponible")
-_CLAVES_POR_PASO = {
-    "tarjeta_lectura": ("serie", "indicadores"),
-    "record_facturacion": ("serie", "indicadores"),
-    "inspeccion_externa": ("inspeccion_externa",),
-    "inspeccion_interna": ("inspeccion_interna",),
-    "corte_reapertura": ("medios",),
-    "saldo_detalle": ("medios",),
-    "tecnico_operacional": ("medios",),
-    "fundamentacion": ("fundamentacion",),
-    "conclusion": ("conclusion", "fundamentacion"),
-}
-
-
+# Cada paso construye únicamente su proyección; no se calculan ni se envían
+# las evidencias completas para seleccionar después unas pocas claves.
 def evidencias_de_paso(informe: InformeAtencion, paso: str) -> dict:
-    """Parte de las evidencias que cambia al terminar ``paso`` (un medio,
-    "fundamentacion" o "conclusion"). Mismo formato que ``construir_evidencias``
-    pero solo con esas claves (más las comunes)."""
-    completas = construir_evidencias(informe)
-    claves = _CLAVES_COMUNES + _CLAVES_POR_PASO.get(paso, ())
-    return {k: completas[k] for k in claves if k in completas}
+    if paso in ("tarjeta_lectura", "record_facturacion"):
+        serie = construir_serie(informe)
+        return {"serie": serie, "indicadores": calcular_indicadores(serie)}
+    if paso == "inspeccion_externa":
+        return {"inspeccion_externa": construir_inspeccion_externa(informe)}
+    if paso == "inspeccion_interna":
+        return {"inspeccion_interna": construir_inspeccion_interna(informe)}
+    if paso in MEDIOS_MODELO:
+        return {"medios": construir_medios_modelo(informe, solo_medio=paso)}
+    if paso == "fundamentacion":
+        return {"fundamentacion": construir_fundamentacion(informe)}
+    if paso == "conclusion":
+        return {
+            "veredicto": informe.veredicto,
+            "verificaciones": construir_verificaciones(informe),
+            "conclusion": construir_conclusion(informe),
+        }
+    return {}
 
 
 def evento_evidencias(informe: InformeAtencion | None, paso: str) -> dict | None:
