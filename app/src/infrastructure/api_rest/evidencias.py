@@ -18,7 +18,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.src.application.services.informe.evidencias import construir_evidencias, construir_resumen
 from app.src.application.services.informe.fotos_evidencia import FotosEvidenciaService
-from app.src.application.services.informe.informe_store import informe_store
+from app.src.core.model.informe_atencion import InformeAtencion
+from app.src.infrastructure.api_rest.casos_deps import requerir_informe_para_consulta
 from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
 from app.src.infrastructure.api_rest.deps import usar_token_emapa, requerir_token_emapa
 from app.src.infrastructure.api_rest.schemas.evidencias import EvidenciasResponse, FotosEvidenciaResponse, ResumenEvidenciasResponse
@@ -29,26 +30,25 @@ from app.src.infrastructure.api_rest.sesion import requerir_sesion_emapa
 router = APIRouter(prefix="/reclamos", tags=["evidencias"], dependencies=[Depends(requerir_sesion_emapa)])
 
 
-def _informe_o_404(codreclamo: str):
-    informe = informe_store.obtener(codreclamo)
-    if informe is None:
-        raise HTTPException(status_code=404, detail=f"No hay un informe en curso para el reclamo {codreclamo}.")
-    return informe
-
-
 @router.get("/{codreclamo}/evidencias", response_model=EvidenciasResponse, response_model_exclude_unset=True)
-async def obtener_evidencias(codreclamo: str, incluir_resumen: bool = Query(True)) -> EvidenciasResponse:
+async def obtener_evidencias(
+    codreclamo: str,
+    incluir_resumen: bool = Query(True),
+    informe: InformeAtencion = Depends(requerir_informe_para_consulta),
+) -> EvidenciasResponse:
     """Serie de consumo mensual, indicadores del mes reclamado, lecturas,
     resultados de las inspecciones, línea de tiempo y verificaciones
-    determinantes, a partir de los medios ya analizados en memoria."""
-    informe = _informe_o_404(codreclamo)
+    determinantes, desde memoria o el histórico finalizado indicado por caso_id."""
     return EvidenciasResponse(**construir_evidencias(informe, incluir_resumen=incluir_resumen))
 
 
 @router.get("/{codreclamo}/evidencias/resumen", response_model=ResumenEvidenciasResponse)
-async def obtener_resumen_evidencias(codreclamo: str) -> ResumenEvidenciasResponse:
+async def obtener_resumen_evidencias(
+    codreclamo: str,
+    informe: InformeAtencion = Depends(requerir_informe_para_consulta),
+) -> ResumenEvidenciasResponse:
     """Estado actual del panel Resumen, consultado cuando se muestra."""
-    return ResumenEvidenciasResponse(**construir_resumen(_informe_o_404(codreclamo)))
+    return ResumenEvidenciasResponse(**construir_resumen(informe))
 
 
 @router.get("/{codreclamo}/evidencias/fotos", response_model=FotosEvidenciaResponse)
@@ -57,17 +57,20 @@ async def obtener_fotos_evidencia(
     codsuc: str = Query(..., description="Sucursal del suministro (p.ej. 001)"),
     codcliente: str | None = Query(None, description="Suministro; por defecto el del informe"),
     refrescar: bool = Query(False, description="Ignorar la copia en memoria y volver a consultar SYSCO"),
+    caso_id: int | None = Query(None, ge=1, description="ID del caso finalizado a consultar."),
     token: str = Depends(requerir_token_emapa),
+    informe: InformeAtencion = Depends(requerir_informe_para_consulta),
 ) -> FotosEvidenciaResponse:
     """Fotos de lectura e inspección desde SYSCO, reducidas a 1600 px.
     Se excluyen formularios, documentos, firmas y copias repetidas."""
-    informe = _informe_o_404(codreclamo)
     suministro = codcliente or informe.suministro
 
     def _consultar():
         adaptador = EmapaHttpAdapter()
         adaptador.set_token(token)  # el hilo no hereda el ContextVar de la petición
-        return FotosEvidenciaService(adaptador).obtener(informe, codsuc, suministro, refrescar=refrescar)
+        return FotosEvidenciaService(adaptador).obtener(
+            informe, codsuc, suministro, refrescar=refrescar, caso_id=caso_id,
+        )
 
     try:
         resultado = await run_in_threadpool(_consultar)

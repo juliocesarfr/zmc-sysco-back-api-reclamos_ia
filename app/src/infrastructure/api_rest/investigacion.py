@@ -28,6 +28,7 @@ from app.src.infrastructure.api_rest.schemas.investigacion import (
 )
 from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
 from app.src.application.usecase.pasos.objetivos import PasoObjetivos
+from app.src.application.services.contexto.traza_objetivos import registrar_objetivos
 from app.src.application.usecase.pasos.conclusion import PasoConclusion
 
 from app.src.application.services.informe.informe_store import informe_store
@@ -59,19 +60,29 @@ async def generar_objetivos(
     (guardado al buscar el reclamo) y los deja en el informe. Se llama aparte de
     la búsqueda para poder correrlo en paralelo con la verificación de medios."""
     t_inicio = time.perf_counter()
-    logger.info("[API /investigacion/objetivos] codreclamo=%s", request.codreclamo)
+    registrar_objetivos(
+        "SOLICITUD", request.codreclamo,
+        metodo="POST", ruta="/investigacion/objetivos", body=request.model_dump(),
+        version_inferencia=getattr(llm_router, "version_configuracion", None),
+    )
 
     informe = informe_store.obtener(request.codreclamo)
     if informe is None:
+        registrar_objetivos(
+            "SIN_INFORME", request.codreclamo, status=404,
+            fuente="informe_store.obtener(codreclamo)",
+        )
         raise HTTPException(
             status_code=404,
             detail=f"No hay un informe en curso para el reclamo {request.codreclamo}. Busque el reclamo primero.",
         )
 
     motivo = (informe.motivo or "").strip()
-    logger.info(
-        "[API /investigacion/objetivos] motivo_len=%d | clasificacion=%s",
-        len(motivo), informe.clasificacion,
+    registrar_objetivos(
+        "DATOS_DEL_CASO", request.codreclamo,
+        fuente="informe_store.obtener(codreclamo).datos_reclamo",
+        motivo={"campo": "motivo_reclamo", "valor": motivo},
+        clasificacion={"campo": "clasificacion_reclamo", "valor": informe.clasificacion},
     )
     if motivo:
         paso = PasoObjetivos(llm_router=llm_router, model=request.modelo)
@@ -83,6 +94,10 @@ async def generar_objetivos(
     else:
         informe_store.invalidar_decision(request.codreclamo, "objetivos eliminados por falta de motivo")
         informe.objetivos = []
+        registrar_objetivos(
+            "SIN_LLAMADA_AL_MODELO", request.codreclamo,
+            motivo="El informe no tiene motivo del reclamo; se devuelven objetivos vacíos.",
+        )
         logger.warning(
             "[API /investigacion/objetivos] Reclamo %s SIN motivo guardado; no se infieren objetivos. "
             "¿Se buscó el reclamo (que guarda el motivo) después de reiniciar el server?",
@@ -90,15 +105,13 @@ async def generar_objetivos(
         )
 
     tiempo = time.perf_counter() - t_inicio
-    logger.info(
-        "[API /investigacion/objetivos] COMPLETADO | objetivos=%d | tiempo=%.2fs",
-        len(informe.objetivos), tiempo,
-    )
-    return ObjetivosResponse(
+    respuesta = ObjetivosResponse(
         codreclamo=request.codreclamo,
         objetivos=[ObjetivoInvestigacionSchema(**vars(o)) for o in informe.objetivos],
         tiempo=tiempo,
     )
+    registrar_objetivos("RESPUESTA_HTTP", request.codreclamo, body=respuesta.model_dump())
+    return respuesta
 
 
 @router.post("/inspeccion-externa", response_model=ResumenMedio, tags=["automatizacion"])

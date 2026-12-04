@@ -25,6 +25,7 @@ from app.src.application.ports.skill_repository_port import PuertoRepositorioSki
 from app.src.application.services.contexto import capas as render
 from app.src.application.services.contexto.capas import CATALOGO, Capa
 from app.src.application.services.llm import uso_tokens
+from app.src.application.services.contexto.traza_objetivos import registrar_objetivos
 from app.src.application.services.contexto.especificaciones import (
     ContextSpec, obtener_especificacion,
 )
@@ -114,6 +115,13 @@ class Contexto:
         )
 
     def _ejecutar(self, llamar, modelo_id: str, llm_router=None) -> str:
+        if self.paso == "objetivos":
+            registrar_objetivos(
+                "CONTEXTO_ENVIADO", self.codreclamo,
+                modelo_solicitado=modelo_id,
+                parametros=self._extras(),
+                mensajes=[{"rol": m.rol, "contenido": m.contenido} for m in self.mensajes],
+            )
         logger.debug(
             "[CONTEXTO] paso=%s | reclamo=%s | tokens≈%d/%d | skills=%s",
             self.paso, self.codreclamo, self.tokens_estimados, self.presupuesto_tokens,
@@ -141,10 +149,15 @@ class Contexto:
 
     def _log_llamada(self, modelo_id: str, proveedor, segundos: float, uso: dict | None,
                      respuesta, error) -> None:
-        """La línea que sirve para optimizar: una por llamada, con el tiempo y
-        los tokens reales (cacheados incluidos). El prompt completo queda en
-        llamadas_llm; en consola solo con el nivel DEBUG."""
+        """Tiempo y tokens de cada llamada; para objetivos incluye la respuesta
+        cruda. Las demás respuestas completas requieren nivel DEBUG."""
         uso = uso or {}
+        if self.paso == "objetivos":
+            registrar_objetivos(
+                "RESPUESTA_MODELO", self.codreclamo,
+                proveedor=proveedor, modelo=modelo_id, segundos=segundos,
+                uso=uso, respuesta_cruda=respuesta, error=error,
+            )
         logger.info(
             "[TIEMPOS] llm | paso=%s | reclamo=%s | %.2fs | entrada=%s (cache=%s) | salida=%s | "
             "proveedor=%s | modelo=%s%s",
@@ -235,7 +248,48 @@ class ContextBuilder:
             max_tokens_respuesta=spec.max_tokens_respuesta,
         )
         self._ajustar_al_presupuesto(contexto, spec)
+        if paso == "objetivos":
+            self._registrar_fuentes_objetivos(contexto, spec, skills_y_secciones, datos)
         return contexto
+
+    @staticmethod
+    def _registrar_fuentes_objetivos(contexto, spec, skills_y_secciones, datos) -> None:
+        def fuente_skill(skill, secciones):
+            return {
+                "skill": skill.id, "tipo": skill.tipo, "ruta": skill.ruta,
+                "version": skill.version_completa,
+                "secciones_solicitadas": list(secciones),
+                "secciones_incluidas": [s for s in secciones if skill.seccion(s)],
+            }
+
+        origenes = datos.get("origenes") or {}
+        fuentes = {
+            "rol_base": [
+                fuente_skill(s, spec.secciones_base or s.secciones_para_modelo())
+                for s in contexto.skills if s.tipo == "base"
+            ],
+            "skill": [fuente_skill(s, secciones) for s, secciones in skills_y_secciones],
+            "instrucciones": origenes.get("instrucciones", {"campo": "instrucciones"}),
+            "entrada": origenes.get("entrada", {"campo": "entrada"}),
+        }
+        tipo = next((s for s, _ in skills_y_secciones if s.tipo == "tipo_reclamo"), None)
+        registrar_objetivos(
+            "FUENTES_Y_CAPAS", contexto.codreclamo,
+            especificacion="app.src.application.services.contexto.especificaciones.ESPECIFICACIONES['objetivos']",
+            tipo_reclamo={
+                "clasificacion": datos.get("clasificacion"),
+                "skill_encontrada": tipo.id if tipo else None,
+                "observacion": None if tipo else "No se encontró skill del tipo; no se incorporan sus pruebas.",
+            },
+            capas=[{
+                "nombre": c.nombre,
+                "mensaje": "system" if c.va_en_system else "user",
+                "caracteres": c.caracteres, "recortada": c.recortada,
+                "fuentes": fuentes.get(c.nombre, []),
+            } for c in contexto.capas],
+            tokens_estimados=contexto.tokens_estimados,
+            presupuesto_tokens=contexto.presupuesto_tokens,
+        )
 
     def criterios_del_paso(self, paso: str, informe: InformeAtencion | None = None,
                            **datos) -> dict:
@@ -319,14 +373,15 @@ class ContextBuilder:
     def llamar(self, paso: str, llm_router, modelo_id: str, *,
                informe: InformeAtencion | None = None, entrada: str = "",
                instrucciones: str | None = None, codreclamo: str | None = None,
-               esquema: dict | None = None, clasificacion: str | None = None) -> str:
+               esquema: dict | None = None, clasificacion: str | None = None,
+               origenes: dict[str, dict] | None = None) -> str:
         """Atajo para los pasos que preparan sus propios datos: arma el
         contexto del paso y ejecuta la llamada (texto o JSON según su
         especificación), registrándola. `clasificacion` elige la skill del tipo
         de reclamo cuando el paso no tiene informe (p.ej. objetivos)."""
         contexto = self.construir(paso, informe, entrada=entrada,
                                   instrucciones=instrucciones, codreclamo=codreclamo,
-                                  clasificacion=clasificacion)
+                                  clasificacion=clasificacion, origenes=origenes)
         if obtener_especificacion(paso).salida == "json":
             return contexto.ejecutar_json(llm_router, modelo_id, esquema)
         return contexto.ejecutar_texto(llm_router, modelo_id)

@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field
+from typing import Literal
 
 
 class InvestigacionRequest(BaseModel):
@@ -472,8 +473,19 @@ class ActualizarResolucionTextoResponse(BaseModel):
 
 
 # --- Recuperación del informe completo (rehidratación tras recargar la página) ---
+class ConciliacionInformeSchema(BaseModel):
+    propuesta_empresa: str
+    propuesta_reclamante: str
+    puntos_acuerdo: str
+    puntos_desacuerdo: str
+    observaciones: str
+
+
 class InformeCompletoResponse(BaseModel):
     codreclamo: str
+    caso_id: int | None = None
+    estado_atencion: Literal["en_atencion", "finalizado"] = "en_atencion"
+    solo_lectura: bool = False
     informe: InformeMetadata
     medios_probatorios: list[MedioProbatorioSchema] = Field(default_factory=list)
     objetivos: list[ObjetivoInvestigacionSchema] = Field(default_factory=list)
@@ -492,6 +504,7 @@ class InformeCompletoResponse(BaseModel):
     conclusion: str | None = None
     problemas: list[ProblemaInforme] = Field(default_factory=list)
     propuesta_conciliacion: str | None = None
+    conciliacion: ConciliacionInformeSchema | None = None
     resolucion: str | None = None
     informe_texto: str = ""
 
@@ -502,7 +515,8 @@ class AbrirAtencionResponse(InformeCompletoResponse):
     GET /reclamos/{codreclamo}/atencion): el informe completo (como
     GET /reclamos/{codreclamo}/informe) más sus evidencias."""
     # "existente": el backend ya tenía la atención; "creado": se buscó el
-    # reclamo en SYSCO y se creó su informe en esta misma petición.
+    # reclamo en SYSCO y se creó su informe en esta misma petición;
+    # "finalizado": se recuperó el histórico indicado por caso_id desde SQLite.
     estado: str
     # Detalle crudo de SYSCO (solo cuando se creó; si ya existía no se consulta).
     datos: dict | None = None

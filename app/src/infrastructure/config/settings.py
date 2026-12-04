@@ -180,9 +180,11 @@ class Settings(BaseSettings):
     yumi_busqueda_normativa: str = "indice"
 
     # --- Logs ---
-    # false: la consola muestra solo las líneas [TIEMPOS] (tiempo y tokens por
-    # llamada y por fase). true: además el prompt y la respuesta cruda de cada
-    # llamada (que de todos modos quedan en llamadas_llm).
+    # En consola se muestra la traza completa de objetivos. Se silencian los
+    # INFO/DEBUG de otros pasos y accesos HTTP; WARNING/ERROR se conservan.
+    yumi_log_solo_objetivos: bool = True
+    # Con solo_objetivos=false, true añade el detalle de TODOS los pasos.
+    # La traza completa de objetivos no necesita activar este flag.
     yumi_log_detalle: bool = False
 
 

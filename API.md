@@ -671,8 +671,8 @@ repetir la importación en los siguientes reinicios.
 ## 3. Ciclo de vida del informe en memoria
 
 El backend mantiene el estado de cada atención (`InformeAtencion`) **en
-memoria del proceso**, indexado por `codreclamo` — no hay base de datos
-todavía. Entender su ciclo de vida es clave para no perder trabajo:
+memoria del proceso**, indexado por `codreclamo`, y sincroniza los cambios
+con SQLite cuando la persistencia está habilitada (por defecto).
 
 ```
 crear ──► editar/analizar ──► (recargar página) ──► cerrar
@@ -697,8 +697,8 @@ crear ──► editar/analizar ──► (recargar página) ──► cerrar
    la cola de reclamos en atención tras un refresh del navegador.
 4. **Cerrar** — `DELETE /reclamos/{codreclamo}` libera el informe y el token
    de la memoria. Se llama al terminar el flujo completo (tras guardar la
-   resolución), para no acumular informes de reclamos ya resueltos
-   indefinidamente.
+   resolución). Con persistencia habilitada, guarda el último estado y marca
+   el caso como `finalizado` en SQLite; conserva el informe y sus relaciones.
 
 **Protección contra doble atención simultánea:** si dos pestañas/ventanas
 intentan atender el mismo `codreclamo` a la vez, la segunda búsqueda
@@ -708,11 +708,139 @@ pestaña recargando, y se refresca la metadata sin perder el avance ya hecho).
 El frontend genera un `sesion_id` propio por cada pestaña de su cola de
 reclamos y lo manda como query param.
 
-**Límite importante:** todo esto vive en memoria del proceso. Si el servidor
-se reinicia, se pierde el estado de todas las atenciones en curso — no hay
-persistencia a disco todavía. Esto es aceptable en el despliegue actual
-porque el backend no se redespliega con frecuencia, pero es una limitación a
-tener presente.
+Al arrancar, el servidor recupera desde SQLite las atenciones con estado
+`en_atencion`. Los casos `finalizado` permanecen en la BD y no se cargan en
+la cola de memoria. Con `YUMI_DB_PATH=desactivado`, el estado vive únicamente
+en memoria y se pierde al reiniciar.
+
+### 3.1 Encabezados de atenciones finalizadas
+
+`GET /reclamos/finalizados` permite alimentar la opción **Atendidos** de la
+cola. Requiere el mismo header `Authorization: Bearer <token-emapa>` que
+el resto de reclamos. No requiere headers ni configuración de inferencia.
+
+| Query param | Comportamiento |
+|---|---|
+| `usuario` | Creador exacto, sin distinguir mayúsculas ASCII y omitiendo espacios exteriores. Omitir o enviar vacío para todos; para "Mis reclamos", enviar el usuario actual. Máximo 100 caracteres. |
+| `codigo` | Coincidencia parcial literal con `codreclamo`; `%` y `_` no son comodines. Omitir o enviar vacío para todos. Máximo 100 caracteres. |
+| `offset` | Cantidad de registros que se omiten; entero mayor o igual a 0. Por defecto `0`. |
+| `limite` | Cantidad máxima por página; entero entre 1 y 100. Por defecto `50`. |
+
+Ejemplo de solicitud:
+
+```http
+GET /reclamos/finalizados?usuario=ANA&codigo=252&offset=0&limite=50
+Authorization: Bearer <token-emapa>
+```
+
+Ejemplo de respuesta `200`:
+
+```json
+{
+  "reclamos": [
+    {
+      "caso_id": 42,
+      "codreclamo": "252376",
+      "suministro": "23828",
+      "creado_por": "ANA",
+      "estado": "finalizado",
+      "actualizado_en": "2026-12-04T15:30:00Z"
+    }
+  ],
+  "total": 1,
+  "offset": 0,
+  "limite": 50
+}
+```
+
+`total` cuenta los registros que cumplen ambos filtros antes de paginar.
+Sin coincidencias, o con un offset fuera del resultado, `reclamos` es `[]`.
+El orden es `actualizado_en DESC, caso_id DESC`; la fecha se devuelve en UTC.
+Cada fila representa una atención: un mismo `codreclamo` puede aparecer varias
+veces con distintos `caso_id`. El front debe conservar ese ID como clave.
+
+La respuesta lleva `Cache-Control: no-store`. Devuelve `401` sin sesión válida,
+`422` con parámetros inválidos y `503` si la persistencia está deshabilitada.
+El filtro por usuario organiza la lista; no constituye un permiso de acceso.
+
+Esta ruta solo consulta encabezados: no reconstruye informes ni reabre casos.
+Para abrir uno se utiliza su `caso_id` como se indica a continuación.
+Actualmente el estado `finalizado` incluye tanto "Guardar Resolución" como
+"Eliminar atención" desde la cola.
+
+### 3.2 Recuperar el informe de un caso finalizado
+
+Se reutiliza el endpoint de apertura actual, indicando el `caso_id` del
+encabezado seleccionado y su código de reclamo:
+
+```http
+GET /reclamos/252376/atencion?caso_id=42
+Authorization: Bearer <token-emapa>
+```
+
+Sin `caso_id`, la apertura conserva el flujo actual de atención en memoria
+o creación desde SYSCO. Con `caso_id`, recupera exclusivamente ese caso desde
+SQLite, exige que esté finalizado y que corresponda al código de la URL.
+No requiere `codcliente`, `sesion_id` ni `creado_por` para recuperar un histórico.
+
+La respuesta conserva el formato de apertura existente: `informe`, objetivos,
+resúmenes con los datos de medios, fundamentación, conclusión, propuesta,
+resolución, texto del informe y evidencias. El campo `conciliacion` incluye
+los valores guardados de `propuesta_empresa`, `propuesta_reclamante`,
+`puntos_acuerdo`, `puntos_desacuerdo` y `observaciones`, o null si no existe;
+`propuesta_conciliacion` conserva el texto de la empresa por compatibilidad.
+Añade estas marcas:
+
+```json
+{
+  "codreclamo": "252376",
+  "caso_id": 42,
+  "estado": "finalizado",
+  "estado_atencion": "finalizado",
+  "solo_lectura": true,
+  "datos": null
+}
+```
+
+Este ejemplo muestra solo las marcas; el JSON real incluye el resto del
+informe y las evidencias. `datos` (detalle crudo de SYSCO) es null porque no
+se vuelve a consultar: los datos guardados del reclamo van en
+`informe.datos_reclamo`. Sin `caso_id`, las marcas son `caso_id: null`,
+`estado_atencion: "en_atencion"` y `solo_lectura: false`; `estado` sigue siendo
+`existente` o `creado`.
+
+El front debe conservar `caso_id` junto con el código del reclamo, usarlo
+también en las consultas de descarga y presentar el histórico en solo lectura,
+sin acciones de edición, investigación o cierre. Consultar un histórico no
+lo inserta en la cola de memoria, no cambia su estado ni crea otra atención.
+Puede consultarse aunque exista otra atención abierta para el mismo código.
+
+Las rutas existentes de lectura y exportación también aceptan `caso_id`:
+
+```http
+GET /reclamos/252376/informe?caso_id=42
+GET /reclamos/252376/sustentacion?caso_id=42
+GET /reclamos/252376/evidencias?caso_id=42
+GET /reclamos/252376/evidencias/resumen?caso_id=42
+GET /reclamos/252376/evidencias/fotos?codsuc=001&caso_id=42
+```
+
+`/informe` devuelve el mismo cuerpo estructurado que antes, con `caso_id`,
+`estado_atencion` y `solo_lectura`; `/atencion` añade las evidencias y `estado`.
+Para el anexo completo, `/evidencias` mantiene `incluir_resumen=true` por defecto.
+Las fotos siguen obteniéndose de SYSCO con la sesión vigente; su caché distingue
+el histórico de otras atenciones del mismo código. La recuperación no invoca
+al LLM ni vuelve a investigar los medios.
+
+Con `caso_id`, estas lecturas devuelven `404` si el caso no existe, está abierto
+o corresponde a otro reclamo; no hay fallback a la atención en memoria ni a
+SYSCO. Devuelven `422` si el ID no es un entero positivo y `503` si la
+persistencia está deshabilitada. Requieren la misma sesión y llevan
+`Cache-Control: no-store`.
+
+El PDF técnico operacional original, eliminado al cerrar la atención, no se
+recupera desde SQLite; sí se conservan los datos de su análisis que se hayan
+persistido.
 
 ---
 
@@ -727,9 +855,10 @@ tener presente.
 | POST | `/reclamos/clasificar-rapido` | Clasificación por reglas (sin LLM), pensada para reclamos web. Si ya viene `des_cod_reclamo`, lo respeta. |
 | POST | `/reclamos/informe-atencion` | **Orquesta el flujo completo en una sola llamada** (automatización, sin usuario mirando): busca el reclamo, genera objetivos, analiza los 6 medios, fundamenta y concluye. Los medios sin datos se omiten. Tag `automatizacion`. |
 | GET | `/reclamos/en-memoria` | Lista los reclamos con informe vivo en memoria (`codreclamo`, `codcliente`, `sesion_id`). Fuente compartida para reconstruir la cola del frontend entre navegadores. Lectura pura. |
-| GET | `/reclamos/{codreclamo}/atencion?codcliente=&sesion_id=&creado_por=` | **Abre un reclamo en una sola petición** (lo usa el frontend al abrirlo). Si el backend ya tiene su atención la devuelve (`estado: "existente"`, sin consultar SYSCO); si no, busca el reclamo en SYSCO y crea su informe (`estado: "creado"`, no investiga). Misma respuesta que `/informe` más `estado`, `datos` (detalle de SYSCO si se creó) y `evidencias`. `404` si no existe en SYSCO o falta `codcliente`; `409` si otra sesión lo creó a la vez. |
-| GET | `/reclamos/{codreclamo}/informe` | Lectura pura de todo el informe en memoria (metadata, resúmenes por medio, objetivos, conclusión, propuesta, resolución, texto renderizado). Para rehidratar el frontend tras un refresh. `404` si no hay nada en memoria. |
-| GET | `/reclamos/{codreclamo}/sustentacion` | Ensambla el Informe de Sustentación del Régimen de Facturación (tarjeta de lecturas + record de facturación + datos del reclamo) como estructura tabular que el frontend convierte en `.docx`. Lectura pura. `404` si no hay informe en curso. |
+| GET | `/reclamos/finalizados?usuario=&codigo=&offset=0&limite=50` | Encabezados de casos finalizados en SQLite, ordenados por cierre reciente. Devuelve `reclamos`, `total`, `offset` y `limite`; no carga ni reabre informes. Ver [3.1](#31-encabezados-de-atenciones-finalizadas). |
+| GET | `/reclamos/{codreclamo}/atencion?codcliente=&sesion_id=&creado_por=` | **Abre un reclamo en una sola petición**. Sin `caso_id`, devuelve la atención en memoria (`estado: "existente"`) o la crea desde SYSCO (`estado: "creado"`). Con `caso_id`, recupera ese histórico finalizado desde SQLite (`estado: "finalizado"`, `solo_lectura: true`). Incluye informe y evidencias. Ver [3.2](#32-recuperar-el-informe-de-un-caso-finalizado). |
+| GET | `/reclamos/{codreclamo}/informe?caso_id=` | Lectura pura del informe completo en memoria o, con `caso_id`, de ese caso finalizado en SQLite. Incluye metadatos, resúmenes, objetivos, decisiones y texto renderizado. `404` si no existe el informe solicitado. |
+| GET | `/reclamos/{codreclamo}/sustentacion?caso_id=` | Ensambla el Informe de Sustentación del Régimen de Facturación como estructura tabular. Sin `caso_id` usa la atención abierta; con ID usa el histórico finalizado. Lectura pura; `404` si no existe el informe solicitado. |
 | DELETE | `/reclamos/{codreclamo}` | Cierra la atención: libera el informe y el token de la memoria. |
 
 <details>

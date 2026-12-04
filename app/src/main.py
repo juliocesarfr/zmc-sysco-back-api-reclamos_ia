@@ -40,7 +40,9 @@ from app.src.infrastructure.api_rest.normativa_reconstruccion import router as n
 from app.src.infrastructure.api_rest.persistencia_middleware import PersistenciaCasosMiddleware
 from app.src.infrastructure.adapters.persistencia.sqlite_caso_repository import SqliteCasoRepository
 from app.src.infrastructure.config.settings import settings
+from app.src.infrastructure.config.logging_config import configurar_logging
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.consulta_casos_service import ConsultaCasosService
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.infrastructure.adapters.skills.skill_file_repository import repositorio_skills
 from app.src.application.services.rag.embeddings import precalentar as precalentar_embeddings
@@ -48,25 +50,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-5s | %(name)s | %(message)s",
-    datefmt="%H:%M:%S",
+configurar_logging(
+    solo_objetivos=settings.yumi_log_solo_objetivos,
+    detalle=settings.yumi_log_detalle,
 )
-
-# httpx loguea un INFO por cada request saliente (p.ej. el chequeo de versión
-# de Qdrant al arrancar). Es ruido, no error: se sube a WARNING.
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
-# Por defecto la consola muestra una línea [TIEMPOS] por llamada al LLM y por
-# fase (tiempo, tokens reales y cacheados): lo necesario para optimizar. El
-# prompt completo y la respuesta cruda ya se guardan en llamadas_llm (yumi.db);
-# para verlos también en consola: YUMI_LOG_DETALLE=true.
-if settings.yumi_log_detalle:
-    for _nombre in ("paso.analisis_medio", "paso.fundamentacion", "paso.objetivos",
-                    "paso.conclusion", "paso.conciliacion", "paso.resolucion", "contexto",
-                    "tools.llm.openai_compat", "tools.llm.ollama"):
-        logging.getLogger(_nombre).setLevel(logging.DEBUG)
 
 _RUTA_DB_POR_DEFECTO = Path(__file__).resolve().parents[2] / "volumes" / "yumi_db" / "yumi.db"
 
@@ -124,6 +111,7 @@ async def lifespan(_app: FastAPI):
     repo = None
     base_inferencia = iniciar_configuracion_inferencia(_app)
     _app.state.servicio_estadisticas = None
+    _app.state.servicio_casos = None
     try:
         skills = repositorio_skills()
         errores_skills = skills.errores()
@@ -136,6 +124,7 @@ async def lifespan(_app: FastAPI):
             repo = SqliteCasoRepository(ruta)
             recuperados = informe_store.configurar_persistencia(repo)
             _app.state.servicio_estadisticas = EstadisticasAtencionesService(repo)
+            _app.state.servicio_casos = ConsultaCasosService(repo)
             logging.getLogger("main").info(
                 "Memoria del caso en %s | atenciones abiertas recuperadas=%d", ruta, recuperados,
             )
@@ -156,6 +145,7 @@ async def lifespan(_app: FastAPI):
         try:
             constructor_contexto.configurar(registro=None)
             _app.state.servicio_estadisticas = None
+            _app.state.servicio_casos = None
             if repo is not None:
                 try:
                     informe_store.persistir_cambios()

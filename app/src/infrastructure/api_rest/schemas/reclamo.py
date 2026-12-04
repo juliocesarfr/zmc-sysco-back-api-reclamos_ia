@@ -1,7 +1,10 @@
 """Schemas específicos del router de reclamos: clasificación rápida (por
 reglas, sin LLM) y cierre de la atención."""
 
-from pydantic import BaseModel
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
 
 
 class ClasificarRapidoRequest(BaseModel):
@@ -36,3 +39,23 @@ class ReclamoEnMemoria(BaseModel):
 
 class ReclamosEnMemoriaResponse(BaseModel):
     reclamos: list[ReclamoEnMemoria]
+
+
+class ReclamoFinalizado(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    caso_id: int
+    codreclamo: str
+    suministro: str
+    creado_por: str | None
+    estado: Literal["finalizado"]
+    actualizado_en: datetime
+
+
+class ReclamosFinalizadosResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    reclamos: list[ReclamoFinalizado]
+    total: int
+    offset: int
+    limite: int

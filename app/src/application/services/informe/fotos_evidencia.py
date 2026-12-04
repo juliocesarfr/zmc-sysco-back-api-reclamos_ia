@@ -161,8 +161,9 @@ class FotosEvidenciaService:
         return _unir_rangos([(a, b) for a, b in rangos if a <= b])
 
     def obtener(self, informe: InformeAtencion, codsuc: str, codcliente: str,
-                refrescar: bool = False) -> dict:
-        clave = informe.reclamo
+                refrescar: bool = False, *, caso_id: int | None = None) -> dict:
+        # Un histórico puede coexistir con otra atención del mismo reclamo.
+        clave = informe.reclamo if caso_id is None else f"{informe.reclamo}:caso:{caso_id}"
         with self._lock:
             en_cache = self._cache.get(clave)
         if en_cache and not refrescar and time.time() - en_cache[0] < TTL_SEGUNDOS:

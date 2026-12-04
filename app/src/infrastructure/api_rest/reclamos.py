@@ -3,7 +3,7 @@ from app.src.application.services.pre_proces.hechos_tecnico_operacional import d
 import time
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from starlette.concurrency import run_in_threadpool
 from app.src.application.usecase.pasos.clasificador_rapido import clasificar_rapido
 from app.src.infrastructure.api_rest.schemas.investigacion import (
@@ -20,8 +20,13 @@ from app.src.infrastructure.api_rest.schemas.informe import (
 )
 from app.src.infrastructure.api_rest.schemas.reclamo import (
     ClasificarRapidoRequest, ClasificarRapidoResponse, FinalizarAtencionResponse,
-    ReclamoEnMemoria, ReclamosEnMemoriaResponse,
+    ReclamoEnMemoria, ReclamosEnMemoriaResponse, ReclamosFinalizadosResponse,
 )
+from app.src.infrastructure.api_rest.casos_deps import (
+    obtener_servicio_casos, obtener_informe_para_consulta, requerir_informe_para_consulta,
+)
+from app.src.application.services.informe.consulta_casos_service import ConsultaCasosService
+from app.src.core.model.informe_atencion import InformeAtencion
 from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
 from app.src.infrastructure.adapters.http_client import EmapaSinDatosError
 from app.src.application.services.informe.informe_store import informe_store, ReclamoEnAtencionError
@@ -442,9 +447,45 @@ async def listar_reclamos_en_memoria() -> ReclamosEnMemoriaResponse:
     )
 
 
+@router.get("/finalizados", response_model=ReclamosFinalizadosResponse)
+def listar_reclamos_finalizados(
+    response: Response,
+    usuario: str | None = Query(
+        None, max_length=100,
+        description="Usuario creador exacto, sin distinguir mayúsculas. Omitir para todos.",
+    ),
+    codigo: str | None = Query(
+        None, max_length=100, description="Coincidencia parcial literal del código de reclamo.",
+    ),
+    offset: int = Query(0, ge=0, description="Cantidad de atenciones que se omiten."),
+    limite: int = Query(50, ge=1, le=100, description="Máximo de encabezados por página."),
+    servicio: ConsultaCasosService = Depends(obtener_servicio_casos),
+) -> ReclamosFinalizadosResponse:
+    """Encabezados de atenciones finalizadas, del cierre más reciente al más antiguo.
+
+    Cada caso conserva su ID, aunque el mismo reclamo se haya atendido varias
+    veces. Consulta SQLite sin cargar informes ni reabrir atenciones. Incluye
+    todos los cierres con estado finalizado, también los realizados desde la cola.
+    Requiere la sesión EMAPA del router; no requiere configuración de inferencia.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        pagina = servicio.listar_finalizados(
+            usuario=usuario, codigo=codigo, offset=offset, limite=limite,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail=str(exc), headers={"Cache-Control": "no-store"},
+        ) from None
+    return ReclamosFinalizadosResponse.model_validate(pagina)
+
+
 @router.get("/{codreclamo}/atencion", response_model=AbrirAtencionResponse)
 async def abrir_atencion(
     codreclamo: str,
+    caso_id: int | None = Query(
+        None, ge=1, description="ID del caso finalizado a recuperar desde la BD, en solo lectura.",
+    ),
     codcliente: str | None = Query(
         None, description="Código de cliente. Solo hace falta si el backend aún no tiene la atención.",
     ),
@@ -455,24 +496,28 @@ async def abrir_atencion(
     ),
     creado_por: str | None = Query(None, description="Usuario que inicia la atención."),
     token: str = Depends(requerir_token_emapa),
+    informe: InformeAtencion | None = Depends(obtener_informe_para_consulta),
 ) -> AbrirAtencionResponse:
     """
     Abre un reclamo en UNA sola petición (cada viaje al servidor cuesta; antes
     eran tres: /informe, la búsqueda en SYSCO y /evidencias):
 
-    - Si el backend ya tiene su atención, la devuelve tal cual ("existente"),
+    - Con caso_id, recupera ese caso finalizado de SQLite ("finalizado"), sin
+      consultar SYSCO, reabrirlo ni añadirlo a la memoria de atenciones abiertas.
+    - Sin caso_id, si el backend ya tiene su atención, la devuelve tal cual ("existente"),
       sin consultar SYSCO ni comprobar el dueño: es lectura, como /informe.
     - Si no, busca el reclamo en SYSCO y crea su informe ("creado"), igual que
       GET /reclamo/{codsede}/{codsuc}/{codreclamo}/{codcliente}. No investiga:
       eso lo inicia el analista.
 
-    En ambos casos incluye las evidencias. 404 si el reclamo no existe en SYSCO
-    (o falta ``codcliente`` para buscarlo); 409 si otra sesión lo creó a la vez.
+    Siempre incluye las evidencias. Con caso_id devuelve 404 si el caso no está
+    finalizado o no corresponde al codreclamo, y nunca crea una atención nueva.
+    Sin caso_id, 404 si no existe en SYSCO (o falta codcliente para buscarlo);
+    409 si otra sesión lo creó a la vez.
     """
     t_inicio = time.perf_counter()
-    informe = informe_store.obtener(codreclamo)
     datos = None
-    estado = "existente"
+    estado = "finalizado" if caso_id is not None else "existente"
     if informe is None:
         if not codcliente:
             raise HTTPException(
@@ -499,7 +544,7 @@ async def abrir_atencion(
             raise HTTPException(status_code=409, detail=str(e))
         estado = "creado"
 
-    completo = _informe_completo(codreclamo, informe)
+    completo = _informe_completo(codreclamo, informe, caso_id=caso_id)
     logger.info("[API /atencion] reclamo=%s | estado=%s | tiempo=%.2fs",
                 codreclamo, estado, time.perf_counter() - t_inicio)
     return AbrirAtencionResponse(
@@ -511,25 +556,23 @@ async def abrir_atencion(
 
 
 @router.get("/{codreclamo}/informe", response_model=InformeCompletoResponse)
-async def obtener_informe_completo(codreclamo: str) -> InformeCompletoResponse:
+async def obtener_informe_completo(
+    codreclamo: str,
+    caso_id: int | None = Query(None, ge=1, description="ID del caso finalizado a consultar."),
+    informe: InformeAtencion = Depends(requerir_informe_para_consulta),
+) -> InformeCompletoResponse:
     """
-    Lectura pura del informe en curso (sin efectos secundarios: no crea nada,
-    no llama al LLM, no toca el dueño de la sesión). Devuelve todo lo que hay
-    en memoria para este reclamo — bloques analizados, objetivos, conclusión,
-    propuesta y resolución — para que el frontend pueda reconstruir su estado
-    tras recargar la página. 404 si no hay nada en memoria (p.ej. el servidor
-    se reinició, o el informe ya se cerró con DELETE).
+    Lectura pura del informe: sin caso_id usa la atención en memoria; con
+    caso_id recupera ese histórico finalizado de SQLite. No crea ni reabre
+    atenciones, no llama al LLM y no toca el dueño de la sesión. 404 si no existe
+    el informe solicitado. Devuelve metadatos, bloques, objetivos y decisiones.
     """
-    informe = informe_store.obtener(codreclamo)
-    if informe is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No hay un informe en curso para el reclamo {codreclamo}.",
-        )
-    return _informe_completo(codreclamo, informe)
+    return _informe_completo(codreclamo, informe, caso_id=caso_id)
 
 
-def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
+def _informe_completo(
+    codreclamo: str, informe: InformeAtencion, *, caso_id: int | None = None,
+) -> InformeCompletoResponse:
     """Estado completo del informe para el frontend (GET /informe y /atencion)."""
     resumenes = [
         ResumenMedio(
@@ -564,6 +607,9 @@ def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
 
     return InformeCompletoResponse(
         codreclamo=codreclamo,
+        caso_id=caso_id,
+        estado_atencion="finalizado" if caso_id is not None else "en_atencion",
+        solo_lectura=caso_id is not None,
         medios_probatorios=informe.medios_probatorios,
         informe=InformeMetadata(
             numero=informe.numero,
@@ -587,6 +633,7 @@ def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
         dictamen=informe.dictamen,
         conclusion=informe.conclusion,
         problemas=problemas,
+        conciliacion=(asdict(informe.propuesta_conciliacion) if informe.propuesta_conciliacion else None),
         propuesta_conciliacion=(
             informe.propuesta_conciliacion.propuesta_empresa
             if informe.propuesta_conciliacion else None
@@ -597,20 +644,17 @@ def _informe_completo(codreclamo: str, informe) -> InformeCompletoResponse:
 
 
 @router.get("/{codreclamo}/sustentacion", response_model=SustentacionResponse)
-async def obtener_sustentacion(codreclamo: str) -> SustentacionResponse:
+async def obtener_sustentacion(
+    codreclamo: str,
+    informe: InformeAtencion = Depends(requerir_informe_para_consulta),
+) -> SustentacionResponse:
     """
     Ensambla el Informe de Sustentación del Régimen de Facturación a partir de
     lo ya analizado en memoria (tarjeta de lecturas + record de facturación +
     datos del reclamo). Lectura pura: no llama a EMAPA ni al LLM. Devuelve la
     estructura tabular que el frontend convierte en .docx. 404 si no hay informe
-    en curso para el reclamo.
+    en curso para el reclamo. Con caso_id, usa el caso finalizado de SQLite.
     """
-    informe = informe_store.obtener(codreclamo)
-    if informe is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No hay un informe en curso para el reclamo {codreclamo}.",
-        )
     data = construir_sustentacion(informe)
     return SustentacionResponse(codreclamo=codreclamo, **asdict(data))
 

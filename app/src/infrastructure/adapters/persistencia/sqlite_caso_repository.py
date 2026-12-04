@@ -16,13 +16,14 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict, fields
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.src.application.services.informe.artefactos import (
     ORIGEN_GENERADO, artefactos_actuales, firma, origen_de, tipo_resumen,
 )
 from app.src.core.model.conciliacion import Conciliacion
+from app.src.core.model.caso import EncabezadoCasoFinalizado, PaginaCasosFinalizados
 from app.src.core.model.estadisticas import (
     AgrupacionAtenciones, AtencionesUsuario, DatosAtenciones,
     PuntoAtenciones, TotalesAtenciones,
@@ -600,6 +601,54 @@ class SqliteCasoRepository:
     # ------------------------------------------------------------------ #
     # Lectura
     # ------------------------------------------------------------------ #
+    def listar_finalizados(
+        self, *, usuario: str | None, codigo: str | None,
+        offset: int, limite: int,
+    ) -> PaginaCasosFinalizados:
+        condiciones = ["estado = ?"]
+        parametros: list = [ESTADO_FINALIZADO]
+        if usuario:
+            condiciones.append("UPPER(TRIM(creado_por)) = UPPER(?)")
+            parametros.append(usuario)
+        if codigo:
+            # Coincidencia parcial literal: '%' y '_' no actúan como comodines.
+            condiciones.append("instr(codreclamo, ?) > 0")
+            parametros.append(codigo)
+        filtro = " AND ".join(condiciones)
+        with self._lock:
+            # La página y su total deben corresponder a la misma instantánea.
+            self._con.execute("BEGIN")
+            try:
+                total = self._con.execute(
+                    f"SELECT COUNT(*) FROM casos WHERE {filtro}", parametros,
+                ).fetchone()[0]
+                filas = self._con.execute(
+                    "SELECT id, codreclamo, suministro, creado_por, estado, actualizado_en "
+                    f"FROM casos WHERE {filtro} "
+                    "ORDER BY actualizado_en DESC, id DESC LIMIT ? OFFSET ?",
+                    (*parametros, limite, offset),
+                ).fetchall()
+            except BaseException:
+                self._con.execute("ROLLBACK")
+                raise
+            else:
+                self._con.execute("COMMIT")
+        return PaginaCasosFinalizados(
+            reclamos=[
+                EncabezadoCasoFinalizado(
+                    caso_id=fila["id"], codreclamo=fila["codreclamo"],
+                    suministro=fila["suministro"], creado_por=fila["creado_por"],
+                    estado=fila["estado"],
+                    # datetime('now') de SQLite almacena UTC sin sufijo de zona.
+                    actualizado_en=datetime.fromisoformat(fila["actualizado_en"]).replace(
+                        tzinfo=timezone.utc,
+                    ),
+                )
+                for fila in filas
+            ],
+            total=total, offset=offset, limite=limite,
+        )
+
     def consultar_atenciones(
         self, desde_utc: str, hasta_utc_exclusivo: str,
         agrupacion: AgrupacionAtenciones,
@@ -658,6 +707,23 @@ class SqliteCasoRepository:
                 for f in usuarios
             ],
         )
+
+    def recuperar_finalizado(self, caso_id: int, codreclamo: str) -> InformeAtencion | None:
+        with self._lock:
+            # Reconstruye todas las tablas desde una misma instantánea de lectura.
+            self._con.execute("BEGIN")
+            try:
+                caso = self._con.execute(
+                    "SELECT * FROM casos WHERE id = ? AND codreclamo = ? AND estado = ?",
+                    (caso_id, codreclamo, ESTADO_FINALIZADO),
+                ).fetchone()
+                informe = self._cargar_caso(caso) if caso is not None else None
+            except BaseException:
+                self._con.execute("ROLLBACK")
+                raise
+            else:
+                self._con.execute("COMMIT")
+        return informe
 
     def cargar_abiertos(self) -> list[InformeAtencion]:
         with self._lock:

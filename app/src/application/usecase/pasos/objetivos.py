@@ -10,8 +10,10 @@ Los objetivos se generan al buscar el reclamo y guían toda la investigación.
 import json
 import re
 import logging
+from dataclasses import asdict
 
 from app.src.application.services.contexto.constructor import constructor_contexto
+from app.src.application.services.contexto.traza_objetivos import registrar_objetivos
 from app.src.application.services.llm.llm_router_service import LlmRouterService, MODELO_EXTERNO_DEFAULT
 from app.src.core.model.informe_atencion import ObjetivoInvestigacion
 
@@ -82,10 +84,21 @@ class PasoObjetivos:
             # empresa» de la skill del tipo de reclamo: los medios obligatorios
             # del tipo (p.ej. el informe operacional en consumo medido).
             clasificacion=clasificacion,
+            origenes={
+                "instrucciones": {"ruta": __file__, "elemento": "MEDIOS"},
+                "entrada": {
+                    "ruta": __file__, "elemento": "PasoObjetivos.generar",
+                    "campos": ["motivo", "clasificacion"],
+                },
+            },
         )
 
         objetivos = self._parse(response_text or "")
         n_det = sum(1 for o in objetivos if o.determinante)
+        registrar_objetivos(
+            "OBJETIVOS_INTERPRETADOS", codreclamo,
+            objetivos=[asdict(o) for o in objetivos], determinantes=n_det,
+        )
         logger.info(
             "[OBJETIVOS] %d objetivo(s) generados | determinantes=%d", len(objetivos), n_det,
         )

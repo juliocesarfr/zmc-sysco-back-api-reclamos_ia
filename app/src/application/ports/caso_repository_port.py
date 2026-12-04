@@ -2,6 +2,7 @@
 
 from typing import Protocol
 
+from app.src.core.model.caso import PaginaCasosFinalizados
 from app.src.core.model.informe_atencion import InformeAtencion
 
 
@@ -15,6 +16,24 @@ class PuertoRepositorioCasos(Protocol):
     def cargar_abiertos(self) -> list[InformeAtencion]:
         """Informes cuya atención sigue abierta (para reconstruir la memoria
         del servidor al arrancar)."""
+        ...
+
+    def listar_finalizados(
+        self, *, usuario: str | None, codigo: str | None,
+        offset: int, limite: int,
+    ) -> PaginaCasosFinalizados:
+        """Encabezados de atenciones finalizadas, ordenados por cierre reciente.
+
+        El total corresponde a los filtros, antes de aplicar la paginación.
+        No reconstruye informes ni modifica la memoria de atenciones abiertas.
+        """
+        ...
+
+    def recuperar_finalizado(self, caso_id: int, codreclamo: str) -> InformeAtencion | None:
+        """Reconstruye el caso finalizado con ese ID y código, o devuelve None.
+
+        No lo reabre ni lo incorpora al almacén de atenciones en curso.
+        """
         ...
 
     def cerrar(self, codreclamo: str, descartar: bool = False) -> None:
