@@ -61,8 +61,11 @@ configurar_logging(
 _RUTA_DB_POR_DEFECTO = Path(__file__).resolve().parents[2] / "volumes" / "yumi_db" / "yumi.db"
 
 
-def iniciar_configuracion_inferencia(aplicacion: FastAPI) -> SqliteInferenciaDb:
-    """Conecta selección, proveedores y combos sobre una misma base."""
+def iniciar_configuracion_inferencia(aplicacion: FastAPI, validador=None) -> SqliteInferenciaDb:
+    """Conecta selección, proveedores y combos sobre una misma base.
+
+    El validador de credenciales solo se sustituye desde herramientas de despliegue.
+    """
     ruta = settings.yumi_inferencia_db_path.strip() or str(_RUTA_DB_POR_DEFECTO.with_name("inferencia.db"))
     base = SqliteInferenciaDb(ruta)
     try:
@@ -71,7 +74,7 @@ def iniciar_configuracion_inferencia(aplicacion: FastAPI) -> SqliteInferenciaDb:
         cifrado = CifradoSecretos(settings.yumi_inferencia_clave_cifrado.get_secret_value())
         validacion = ValidacionCredencialService(
             repositorio_proveedores, cifrado,
-            RegistroValidacionCredenciales(catalogo_externo().keys()),
+            validador or RegistroValidacionCredenciales(catalogo_externo().keys()),
         )
         proveedores = ConfiguracionProveedorService(
             repositorio_proveedores, cifrado, validacion,
