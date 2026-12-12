@@ -36,6 +36,10 @@ class ErrorRegistroEps(ValueError):
     """El archivo de registro de EPS es inválido."""
 
 
+class EpsNoResueltaError(RuntimeError):
+    """Hay varias EPS y la operación no sabe a cuál pertenece."""
+
+
 @dataclass(frozen=True)
 class Eps:
     codigo: str
@@ -194,14 +198,20 @@ def reiniciar_registro(registro: RegistroEps | None = None) -> None:
     _registro = registro
 
 
-def advertir_configuracion() -> None:
+def validar_configuracion() -> None:
+    """Falla el arranque si la configuración deja operar como otra EPS.
+
+    Con varias EPS el origen decide a cuál se atiende; sin verificar el token
+    contra su SYSCO, cualquiera podría falsear el Origin y operar como otra.
+    """
     registro = obtener_registro()
     if not settings.yumi_eps_config.strip():
         logger.warning("[EPS] Sin YUMI_EPS_CONFIG: se usa una sola EPS armada con las variables de entorno.")
     if registro.es_multiple and not settings.emapa_verificar_sesion:
-        logger.warning(
-            "[EPS] Hay %d EPS configuradas y EMAPA_VERIFICAR_SESION está apagado: "
-            "el token no se confirma contra el SYSCO de cada EPS.", len(registro.entidades),
+        raise ErrorRegistroEps(
+            f"Hay {len(registro.entidades)} EPS configuradas y EMAPA_VERIFICAR_SESION está en false: "
+            "sin verificar el token contra el SYSCO de cada EPS, cualquiera podría falsear el Origin "
+            "y operar como otra EPS. Activa EMAPA_VERIFICAR_SESION o deja una sola EPS."
         )
 
 

@@ -40,7 +40,7 @@ from app.src.infrastructure.api_rest.normativa_reconstruccion import router as n
 from app.src.infrastructure.api_rest.persistencia_middleware import PersistenciaCasosMiddleware
 from app.src.infrastructure.adapters.persistencia.sqlite_caso_repository import SqliteCasoRepository
 from app.src.infrastructure.config.cors import parametros_cors
-from app.src.infrastructure.config.registro_eps import advertir_configuracion, obtener_registro
+from app.src.infrastructure.config.registro_eps import validar_configuracion, obtener_registro
 from app.src.infrastructure.config.settings import settings
 from app.src.infrastructure.config.logging_config import configurar_logging
 from app.src.application.services.informe.informe_store import informe_store
@@ -111,7 +111,7 @@ def iniciar_configuracion_inferencia(aplicacion: FastAPI) -> SqliteInferenciaDb:
 async def lifespan(_app: FastAPI):
     """Conecta los repositorios y los cierra también si el arranque falla."""
     repo = None
-    advertir_configuracion()
+    validar_configuracion()
     base_inferencia = iniciar_configuracion_inferencia(_app)
     _app.state.servicio_estadisticas = None
     _app.state.servicio_casos = None

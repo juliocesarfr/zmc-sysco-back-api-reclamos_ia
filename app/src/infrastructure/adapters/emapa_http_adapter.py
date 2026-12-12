@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from typing import Any, Optional
 import httpx
 
-from app.src.infrastructure.config.registro_eps import eps_ctx
+from app.src.infrastructure.config.registro_eps import EpsNoResueltaError, eps_ctx, obtener_registro
 from app.src.infrastructure.config.settings import settings
 from app.src.infrastructure.adapters.http_client import http_get_json, http_post_json, EmapaSinDatosError
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
@@ -60,13 +60,19 @@ class EmapaHttpAdapter(PuertoEmapaAPI):
             
     def _get_url(self, path: str) -> str:
         eps = eps_ctx.get()
-        base = eps.sysco_api_base_url if eps is not None else settings.emapa_api_base_url
-        return f"{base}{path}"
+        if eps is not None:
+            return f"{eps.sysco_api_base_url}{path}"
+        if obtener_registro().es_multiple:
+            raise EpsNoResueltaError(
+                "No se sabe a qué EPS pertenece la consulta; no se envía a un SYSCO por defecto."
+            )
+        return f"{settings.emapa_api_base_url}{path}"
         
     def _get_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         ctx_token = emapa_token_ctx.get()
-        env_token = settings.emapa_access_token
+        # El token del .env es de una sola empresa: con varias EPS no se presta a ninguna.
+        env_token = None if obtener_registro().es_multiple else settings.emapa_access_token
         token = ctx_token or env_token
         if token:
             headers["Authorization"] = f"Bearer {token}"

@@ -35,7 +35,8 @@ class TestAbrirAtencion(unittest.TestCase):
 
     def test_existente_no_consulta_sysco(self):
         informe_store._data["900010"] = informe_ejemplo("900010")
-        with patch.object(rutas.EmapaHttpAdapter, "buscar_reclamo") as buscar:
+        with patch.object(rutas, "crear_adaptador_emapa") as fabrica:
+            buscar = fabrica.return_value.buscar_reclamo
             r = self.client.get("/reclamos/900010/atencion", headers=self.auth)
         self.assertEqual(r.status_code, 200, r.text)
         data = r.json()
@@ -56,8 +57,10 @@ class TestAbrirAtencion(unittest.TestCase):
             informe_store._data["900011"] = inf
             return inf
 
-        with patch.object(rutas.EmapaHttpAdapter, "buscar_reclamo", return_value=datos) as buscar, \
+        with patch.object(rutas, "crear_adaptador_emapa") as fabrica, \
                 patch.object(rutas, "crear_informe_desde_datos", side_effect=crear):
+            buscar = fabrica.return_value.buscar_reclamo
+            buscar.return_value = datos
             r = self.client.get(
                 "/reclamos/900011/atencion",
                 params={"codcliente": "7053", "sesion_id": "tab-1", "creado_por": "ana"},
@@ -76,14 +79,16 @@ class TestAbrirAtencion(unittest.TestCase):
         self.assertIn("código de cliente", r.json()["detail"])
 
     def test_no_existe_en_sysco_da_404(self):
-        with patch.object(rutas.EmapaHttpAdapter, "buscar_reclamo", side_effect=EmapaSinDatosError("x")):
+        with patch.object(rutas, "crear_adaptador_emapa") as fabrica:
+            fabrica.return_value.buscar_reclamo.side_effect = EmapaSinDatosError("x")
             r = self.client.get("/reclamos/900011/atencion", params={"codcliente": "7053"}, headers=self.auth)
         self.assertEqual(r.status_code, 404)
         self.assertNotIn("900011", informe_store._data)
 
     def test_otra_sesion_da_409(self):
-        with patch.object(rutas.EmapaHttpAdapter, "buscar_reclamo", return_value={"data": {}}), \
+        with patch.object(rutas, "crear_adaptador_emapa") as fabrica, \
                 patch.object(rutas, "crear_informe_desde_datos", side_effect=ReclamoEnAtencionError("900011")):
+            fabrica.return_value.buscar_reclamo.return_value = {"data": {}}
             r = self.client.get("/reclamos/900011/atencion", params={"codcliente": "7053"}, headers=self.auth)
         self.assertEqual(r.status_code, 409)
 

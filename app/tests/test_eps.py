@@ -17,7 +17,7 @@ from app.src.infrastructure.api_rest.permisos import requerir_admin_inferencia
 from app.src.infrastructure.config import registro_eps
 from app.src.infrastructure.config.cors import parametros_cors
 from app.src.infrastructure.config.registro_eps import (
-    ErrorRegistroEps, Eps, RegistroEps, cargar_registro_desde_archivo,
+    ErrorRegistroEps, EpsNoResueltaError, Eps, RegistroEps, cargar_registro_desde_archivo,
     construir_registro_heredado, eps_ctx,
 )
 from app.src.infrastructure.config.settings import settings
@@ -124,12 +124,22 @@ class RegistroTests(_BaseConRegistro):
         with self.assertRaises(ErrorRegistroEps):
             RegistroEps([])
 
-    def test_advierte_si_hay_varias_eps_y_la_verificacion_esta_apagada(self):
+    def test_el_arranque_falla_con_varias_eps_y_sin_verificar_la_sesion(self):
         self.usar_registro(EMAPA, OTRA)
         with patch.object(settings, "emapa_verificar_sesion", False), \
-                self.assertLogs("config.registro_eps", level="WARNING") as capturado:
-            registro_eps.advertir_configuracion()
-        self.assertTrue(any("EMAPA_VERIFICAR_SESION" in linea for linea in capturado.output))
+                self.assertRaises(ErrorRegistroEps) as capturado:
+            registro_eps.validar_configuracion()
+        self.assertIn("EMAPA_VERIFICAR_SESION", str(capturado.exception))
+
+    def test_con_varias_eps_y_verificacion_activa_el_arranque_sigue(self):
+        self.usar_registro(EMAPA, OTRA)
+        with patch.object(settings, "emapa_verificar_sesion", True):
+            registro_eps.validar_configuracion()
+
+    def test_con_una_sola_eps_se_permite_sin_verificar(self):
+        self.usar_registro(EMAPA)
+        with patch.object(settings, "emapa_verificar_sesion", False):
+            registro_eps.validar_configuracion()
 
 
 class CacheDeVerificacionTests(_BaseConRegistro):
@@ -184,6 +194,22 @@ class AdaptadorTests(_BaseConRegistro):
     def test_url_base_viene_de_la_eps_y_sin_eps_de_la_configuracion(self):
         eps_ctx.set(OTRA)
         self.assertEqual(crear_adaptador_emapa()._get_url("/a"), "https://sysco.otra.test/backend/a")
+
+    def test_con_varias_eps_y_sin_eps_en_el_contexto_no_hay_url_de_respaldo(self):
+        self.usar_registro(EMAPA, OTRA)
+        eps_ctx.set(None)
+        with patch.object(settings, "emapa_api_base_url", "https://respaldo.test"), \
+                self.assertRaises(EpsNoResueltaError):
+            crear_adaptador_emapa()._get_url("/a")
+
+    def test_con_varias_eps_el_token_del_env_no_se_presta(self):
+        self.usar_registro(EMAPA, OTRA)
+        eps_ctx.set(OTRA)
+        with patch.object(settings, "emapa_access_token", "token-del-env"):
+            self.assertNotIn("Authorization", crear_adaptador_emapa()._get_headers())
+
+    def test_con_una_sola_eps_se_mantiene_el_respaldo_de_la_configuracion(self):
+        self.usar_registro(EMAPA)
         eps_ctx.set(None)
         with patch.object(settings, "emapa_api_base_url", "https://respaldo.test"):
             self.assertEqual(crear_adaptador_emapa()._get_url("/a"), "https://respaldo.test/a")

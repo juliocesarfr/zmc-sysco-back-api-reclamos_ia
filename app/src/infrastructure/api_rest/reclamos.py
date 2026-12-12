@@ -27,7 +27,7 @@ from app.src.infrastructure.api_rest.casos_deps import (
 )
 from app.src.application.services.informe.consulta_casos_service import ConsultaCasosService
 from app.src.core.model.informe_atencion import InformeAtencion
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
 from app.src.infrastructure.adapters.http_client import EmapaSinDatosError
 from app.src.application.services.informe.informe_store import informe_store, ReclamoEnAtencionError
 from app.src.application.services.informe.render import construir_texto_informe
@@ -191,7 +191,7 @@ async def buscar_reclamo(
     logger.info("[API /reclamo] codsede=%s | codsuc=%s | codcliente=%s | codreclamo=%s",
                 codsede, codsuc, codcliente, codreclamo)
     try:
-        datos = EmapaHttpAdapter().buscar_reclamo(codsede, codsuc, codreclamo, codcliente)
+        datos = crear_adaptador_emapa().buscar_reclamo(codsede, codsuc, codreclamo, codcliente)
     except EmapaSinDatosError:
         tiempo = time.perf_counter() - t_inicio
         logger.warning(
@@ -310,7 +310,7 @@ async def iniciar_investigacion(
                     clasificacion=informe.clasificacion or "",
                 ),
                 medios,
-                EmapaHttpAdapter(),
+                crear_adaptador_emapa(),
                 llm_router,
                 resumenes_existentes=resumenes_existentes,
             )
@@ -366,7 +366,7 @@ async def generar_informe_atencion(
     # --- 1. Búsqueda + creación de metadatos --------------------------------
     informe = await buscar_y_crear_informe_o_lanzar(
         request.codsede, request.codsuc, request.codreclamo, request.codcliente,
-        token, request.sesion_id, request.creado_por, EmapaHttpAdapter(),
+        token, request.sesion_id, request.creado_por, crear_adaptador_emapa(),
     )
     clasificacion = informe.clasificacion or ""
 
@@ -383,7 +383,7 @@ async def generar_informe_atencion(
         modelo=request.modelo,
     )
     medios_analizados, medios_omitidos = await analizar_medios_en_paralelo(
-        req_medio, _MEDIOS_ANALIZABLES, EmapaHttpAdapter(), llm_router
+        req_medio, _MEDIOS_ANALIZABLES, crear_adaptador_emapa(), llm_router
     )
 
     # --- 4. Fundamentación normativa: selecciona los hallazgos determinantes y
@@ -529,7 +529,7 @@ async def abrir_atencion(
             )
         try:
             datos = await run_in_threadpool(
-                EmapaHttpAdapter().buscar_reclamo, codsede, codsuc, codreclamo, codcliente,
+                crear_adaptador_emapa().buscar_reclamo, codsede, codsuc, codreclamo, codcliente,
             )
         except EmapaSinDatosError:
             raise HTTPException(
