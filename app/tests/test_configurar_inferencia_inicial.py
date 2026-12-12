@@ -68,8 +68,11 @@ class ConfigurarInferenciaInicialTests(unittest.TestCase):
         publica, efectiva = self.consultar()
         self.assertEqual(publica.proveedor, "proxy")
         self.assertEqual(publica.actualizado_por, "sistema:despliegue")
-        orden = [item.proveedor_id for item in efectiva.proxy.combo.items]
+        orden = list(dict.fromkeys(item.proveedor_id for item in efectiva.proxy.combo.items))
         self.assertEqual(orden, ["openrouter", "groq", "cloudflare"])
+        externos = herramienta.catalogo_externo()
+        esperados = [(p, m) for p in orden for m in dict.fromkeys(externos[p].modelos)]
+        self.assertEqual([(i.proveedor_id, i.modelo_id) for i in efectiva.proxy.combo.items], esperados)
         self.assertEqual(efectiva.proxy.proveedores["groq"].api_key, CLAVES_FALSAS["groq_api_key"])
         self.assertEqual(efectiva.proxy.proveedores["cloudflare"].configuracion.parametros_proveedor["account_id"], CUENTA_FALSA)
         self.assertIn("mistral: tiene key: no; omitido: sin API key en el entorno", texto)
@@ -127,7 +130,7 @@ class ConfigurarInferenciaInicialTests(unittest.TestCase):
             codigo, texto = self.ejecutar()
         self.assertEqual(codigo, 0)
         self.assertIn("cloudflare: tiene key: sí; omitido: falta CLOUDFLARE_ACCOUNT_ID", texto)
-        self.assertEqual([item.proveedor_id for item in self.consultar()[1].proxy.combo.items], ["openrouter", "groq"])
+        self.assertEqual(list(dict.fromkeys(item.proveedor_id for item in self.consultar()[1].proxy.combo.items)), ["openrouter", "groq"])
 
     def test_key_rechazada_por_el_proveedor_se_omite(self):
         def validar(self_, *, proveedor, api_key, parametros_proveedor):
@@ -140,7 +143,7 @@ class ConfigurarInferenciaInicialTests(unittest.TestCase):
             codigo = herramienta.main([])
         self.assertEqual(codigo, 0)
         self.assertIn("groq: tiene key: sí; omitido: la API key no pasó la validación", salida.getvalue())
-        self.assertEqual([item.proveedor_id for item in self.consultar()[1].proxy.combo.items], ["openrouter", "cloudflare"])
+        self.assertEqual(list(dict.fromkeys(item.proveedor_id for item in self.consultar()[1].proxy.combo.items)), ["openrouter", "cloudflare"])
 
     def test_ninguna_clave_aparece_en_la_salida(self):
         _, texto = self.ejecutar()

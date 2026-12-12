@@ -40,7 +40,7 @@ NOMBRE_COMBO = "Automático"
 @dataclass
 class ProveedorCandidato:
     proveedor_id: str
-    modelo: str | None = None
+    modelos: list[str] = field(default_factory=list)
     tiene_key: bool = False
     parametros: dict[str, str] = field(default_factory=dict)
     motivo_omision: str | None = None
@@ -85,7 +85,7 @@ def _clave_del_entorno(proveedor_id: str) -> str:
 
 
 def detectar_candidatos() -> list[ProveedorCandidato]:
-    """Proveedores externos en el orden histórico, con su modelo de referencia."""
+    """Proveedores externos en el orden histórico, con todos sus modelos."""
     externos = catalogo_externo()
     candidatos = []
     for proveedor_id in PROVEEDORES_EXTERNOS:
@@ -94,7 +94,7 @@ def detectar_candidatos() -> list[ProveedorCandidato]:
         if proveedor_id not in externos or not externos[proveedor_id].modelos:
             candidato.motivo_omision = "no tiene modelo de referencia en el catálogo"
             continue
-        candidato.modelo = externos[proveedor_id].modelos[0]
+        candidato.modelos = list(dict.fromkeys(externos[proveedor_id].modelos))
         candidato.tiene_key = bool(_clave_del_entorno(proveedor_id))
         if not candidato.tiene_key:
             candidato.motivo_omision = "sin API key en el entorno"
@@ -122,12 +122,14 @@ def _guardar_proveedor(servicio, candidato: ProveedorCandidato) -> None:
 def _publicar_proxy(app: FastAPI, candidatos: list[ProveedorCandidato]) -> None:
     proxy = app.state.servicio_proxy
     inferencia: ConfiguracionInferenciaService = app.state.servicio_inferencia
+    modelos = [
+        (candidato.proveedor_id, modelo) for candidato in candidatos for modelo in candidato.modelos
+    ]
     items = tuple(
         ModeloComboProxy(
-            proveedor_id=candidato.proveedor_id, modelo_id=candidato.modelo,
-            nombre_modelo=candidato.modelo, posicion=posicion,
+            proveedor_id=proveedor_id, modelo_id=modelo, nombre_modelo=modelo, posicion=posicion,
         )
-        for posicion, candidato in enumerate(candidatos)
+        for posicion, (proveedor_id, modelo) in enumerate(modelos)
     )
     nombres = {combo.nombre for combo in proxy.listar(permisos=PERMISOS)}
     nombre = NOMBRE_COMBO
@@ -223,7 +225,7 @@ def imprimir_resumen(resultado: ResultadoConfiguracion, solo_validar: bool) -> N
     if resultado.estado in {"publicada", "validado", "error"} or solo_validar:
         lineas.append("Modo: proxy" + (" (simulación, no se publicó)" if solo_validar else ""))
         lineas.append("Combo: " + (" > ".join(
-            f"{c.proveedor_id}/{c.modelo}" for c in resultado.incluidos) or "(vacío)"))
+            f"{c.proveedor_id}/{modelo}" for c in resultado.incluidos for modelo in c.modelos) or "(vacío)"))
         lineas.append("Proveedores:")
         for candidato in resultado.candidatos:
             marca = "incluido" if candidato.motivo_omision is None else f"omitido: {candidato.motivo_omision}"
