@@ -28,6 +28,12 @@ from app.src.core.model.conciliacion import Conciliacion
 
 logger = logging.getLogger("services.informe_service")
 
+
+class InformeExistenteNoUtilizable(Exception):
+    """El informe que ya está en SYSCO no tiene una conclusión y un veredicto
+    que se puedan validar; el reclamo se analiza como si no tuviera informe."""
+
+
 _VALORES_PENDIENTES = {"", "PENDIENTE"}
 _VEREDICTOS = {"FUNDADO", "INFUNDADO"}
 _PATRON_DECLARACION = re.compile(
@@ -159,22 +165,13 @@ def _parsear_json_extraccion(respuesta: str) -> dict:
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", texto, re.DOTALL)
         if not match:
-            raise HTTPException(
-                status_code=422,
-                detail="No se pudo interpretar la extracción del informe existente.",
-            )
+            raise InformeExistenteNoUtilizable("No se pudo interpretar la extracción del informe existente.")
         try:
             data = json.loads(match.group())
         except json.JSONDecodeError as exc:
-            raise HTTPException(
-                status_code=422,
-                detail="El LLM no devolvió un JSON válido al extraer el informe existente.",
-            ) from exc
+            raise InformeExistenteNoUtilizable("El LLM no devolvió un JSON válido al extraer el informe existente.") from exc
     if not isinstance(data, dict):
-        raise HTTPException(
-            status_code=422,
-            detail="La extracción del informe existente no devolvió un objeto JSON.",
-        )
+        raise InformeExistenteNoUtilizable("La extracción del informe existente no devolvió un objeto JSON.")
     return data
 
 
@@ -197,22 +194,13 @@ def _extraer_texto_libre(
     veredicto_texto = _extraer_veredicto(conclusion)
 
     if not conclusion:
-        raise HTTPException(
-            status_code=422,
-            detail="El informe existente no contiene una conclusión identificable.",
-        )
+        raise InformeExistenteNoUtilizable("El informe existente no contiene una conclusión identificable.")
     if _normalizar_comparacion(conclusion) not in _normalizar_comparacion(texto):
-        raise HTTPException(
-            status_code=422,
-            detail="La conclusión extraída no pertenece literalmente al informe recibido.",
-        )
+        raise InformeExistenteNoUtilizable("La conclusión extraída no pertenece literalmente al informe recibido.")
     if veredicto_llm not in _VEREDICTOS or veredicto_texto != veredicto_llm:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "No se pudo validar un único veredicto FUNDADO o INFUNDADO "
-                "dentro de la conclusión del informe existente."
-            ),
+        raise InformeExistenteNoUtilizable(
+            "No se pudo validar un único veredicto FUNDADO o INFUNDADO "
+            "dentro de la conclusión del informe existente."
         )
     if fundamentacion and _normalizar_comparacion(fundamentacion) not in _normalizar_comparacion(texto):
         logger.warning("[rehidratacion SYSCO] Se descarta fundamentación no literal devuelta por el LLM")

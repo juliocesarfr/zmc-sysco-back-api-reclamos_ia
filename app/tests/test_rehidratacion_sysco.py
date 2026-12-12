@@ -1,12 +1,18 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
 from app.src.core.model.caso import LlaveCaso
+from app.src.infrastructure.adapters.persistencia.sqlite_caso_repository import SqliteCasoRepository
+from app.src.infrastructure.config import registro_eps
+from app.src.infrastructure.config.registro_eps import Eps, RegistroEps, eps_ctx
 from app.src.application.services.informe.informe_service import (
+    InformeExistenteNoUtilizable,
     rehidratar_informe_desde_sysco,
 )
 from app.src.application.services.informe.render import construir_texto_informe
@@ -183,14 +189,17 @@ En consecuencia, la facturación es correcta y se declara INFUNDADO."""
             "veredicto": "INFUNDADO",
         })
 
-        with self.assertRaises(HTTPException) as contexto:
+        informe = nuevo_informe()
+        with self.assertRaises(InformeExistenteNoUtilizable):
             rehidratar_informe_desde_sysco(
-                nuevo_informe(),
+                informe,
                 con_inspecciones({"datos_atencion": {"considerando": texto}}),
                 router,
             )
 
-        self.assertEqual(422, contexto.exception.status_code)
+        self.assertIsNone(informe.conclusion)
+        self.assertIsNone(informe.veredicto)
+        self.assertIsNone(informe.informe_texto_original)
 
 
 class RecalculoMediosTests(unittest.IsolatedAsyncioTestCase):
@@ -314,6 +323,212 @@ class ReaperturaModalTests(unittest.IsolatedAsyncioTestCase):
             )
         finally:
             informe_store.eliminar(LlaveCaso("016", "001", codreclamo))
+
+
+class InformeExistenteSinConclusionTests(unittest.IsolatedAsyncioTestCase):
+    def _request(self, codreclamo: str, considerando: str) -> IniciarInvestigacionRequest:
+        return IniciarInvestigacionRequest(
+            codreclamo=codreclamo,
+            codcliente="2056",
+            sesion_id="sin-conclusion-1",
+            datos={
+                "data": {
+                    "codreclamo": "001",
+                    "codcliente": 2056,
+                    "codsuc": "001",
+                    "datos_atencion": {"considerando": considerando},
+                    "inspeccion_interna": [{"nroinspeccion": 11102}],
+                    "inspeccion_externa": [{"nroinspeccion": 11109}],
+                }
+            },
+        )
+
+    async def test_informe_manual_sin_conclusion_se_abre_como_caso_nuevo(self):
+        codreclamo = "test-manual-sin-conclusion"
+        llave = LlaveCaso("016", "001", codreclamo)
+        informe_store.eliminar(llave)
+        texto = "SE VERIFICO QUE TIENE UNA UNIDADES DE USO DOMESTICO"
+        router = RouterFalso({"fundamentacion": None, "conclusion": "", "veredicto": None})
+        try:
+            with patch(
+                "app.src.infrastructure.api_rest.reclamos.analizar_medios_en_paralelo",
+                new=AsyncMock(),
+            ) as analizar:
+                response = await iniciar_investigacion(
+                    self._request(codreclamo, texto),
+                    token="token-prueba",
+                    llm_router=router,
+                )
+
+            analizar.assert_not_called()
+            self.assertEqual("creado", response.estado)
+            self.assertEqual(1, router.llamadas)
+            informe = informe_store.obtener(llave)
+            self.assertIsNotNone(informe)
+            self.assertIsNone(informe.conclusion)
+            self.assertIsNone(informe.veredicto)
+            self.assertEqual([], informe.bloques)
+        finally:
+            informe_store.eliminar(llave)
+
+    async def test_informe_valido_sigue_rehidratando(self):
+        codreclamo = "test-manual-con-conclusion"
+        llave = LlaveCaso("016", "001", codreclamo)
+        informe_store.eliminar(llave)
+        texto = "EL CONSUMO ES CORRECTO, POR LO TANTO SE DECLARA INFUNDADO."
+        router = RouterFalso({
+            "fundamentacion": None,
+            "conclusion": texto,
+            "veredicto": "INFUNDADO",
+        })
+        try:
+            with patch(
+                "app.src.infrastructure.api_rest.reclamos.analizar_medios_en_paralelo",
+                new=AsyncMock(),
+            ) as analizar:
+                response = await iniciar_investigacion(
+                    self._request(codreclamo, texto),
+                    token="token-prueba",
+                    llm_router=router,
+                )
+
+            analizar.assert_called_once()
+            self.assertEqual("INFUNDADO", response.veredicto)
+            self.assertEqual("INFUNDADO", informe_store.obtener(llave).veredicto)
+        finally:
+            informe_store.eliminar(llave)
+
+    async def test_fallo_del_proveedor_sigue_fallando_sin_informe_fantasma(self):
+        codreclamo = "test-proveedor-caido"
+        llave = LlaveCaso("016", "001", codreclamo)
+        informe_store.eliminar(llave)
+
+        class RouterCaido:
+            def generar_json(self, *args, **kwargs):
+                raise ConnectionError("proveedor caído")
+
+        try:
+            with self.assertRaises(ConnectionError):
+                await iniciar_investigacion(
+                    self._request(codreclamo, "TEXTO MANUAL CUALQUIERA"),
+                    token="token-prueba",
+                    llm_router=RouterCaido(),
+                )
+            self.assertIsNone(informe_store.obtener(llave))
+        finally:
+            informe_store.eliminar(llave)
+
+
+class DosEpsMismoCodreclamoTests(unittest.IsolatedAsyncioTestCase):
+    """El codreclamo se repite entre EPS: iniciar en una no toca el caso de la otra."""
+
+    EMAPA = Eps(codigo="016", nombre="EMAPA", dominios=("comercial.emapa.test",),
+                sysco_api_base_url="https://sysco.emapa.test/backend")
+    EMAQ = Eps(codigo="020", nombre="EMAQ", dominios=("comercial.emaq.test",),
+               sysco_api_base_url="https://sysco.emaq.test/backend")
+
+    def setUp(self):
+        registro_eps.reiniciar_registro(RegistroEps([self.EMAPA, self.EMAQ]))
+        self.directorio = tempfile.TemporaryDirectory()
+        self.repositorio = SqliteCasoRepository(Path(self.directorio.name) / "casos.db")
+        informe_store.configurar_persistencia(self.repositorio)
+
+    def tearDown(self):
+        for eps_codigo in ("016", "020"):
+            informe_store.eliminar(LlaveCaso(eps_codigo, "001", "691"), descartar=True)
+        informe_store.configurar_persistencia(None)
+        self.repositorio.cerrar_conexion()
+        self.directorio.cleanup()
+        registro_eps.reiniciar_registro(None)
+        eps_ctx.set(None)
+
+    def _request(self, considerando: str) -> IniciarInvestigacionRequest:
+        return IniciarInvestigacionRequest(
+            codreclamo="691",
+            codcliente="1939",
+            sesion_id="sesion-propia",
+            datos={
+                "data": {
+                    "codreclamo": "001",
+                    "codcliente": 1939,
+                    "codsuc": "001",
+                    "datos_atencion": {"considerando": considerando},
+                    "inspeccion_interna": [{"nroinspeccion": 1}],
+                    "inspeccion_externa": [{"nroinspeccion": 2}],
+                }
+            },
+        )
+
+    def _abrir_caso_ajeno(self, eps_codigo: str) -> InformeAtencion:
+        informe = informe_store.crear_metadata(
+            LlaveCaso(eps_codigo, "001", "691"), "9999", sesion_id="sesion-ajena",
+        )
+        informe.conclusion = f"Conclusión de la EPS {eps_codigo}."
+        informe.veredicto = "FUNDADO"
+        informe_store.persistir_cambios()
+        return informe
+
+    def _abiertos_en_sqlite(self) -> dict[str, InformeAtencion]:
+        return {informe.eps_codigo: informe for informe in self.repositorio.cargar_abiertos()}
+
+    async def _iniciar_sin_conclusion(self, eps: Eps):
+        eps_ctx.set(eps)
+        router = RouterFalso({"fundamentacion": None, "conclusion": "", "veredicto": None})
+        with patch(
+            "app.src.infrastructure.api_rest.reclamos.analizar_medios_en_paralelo",
+            new=AsyncMock(),
+        ) as analizar:
+            response = await iniciar_investigacion(
+                self._request("SE VERIFICO QUE TIENE UNA UNIDADES DE USO DOMESTICO"),
+                token="token-prueba",
+                llm_router=router,
+            )
+        analizar.assert_not_called()
+        return response
+
+    async def _verificar_sentido(self, eps_propia: Eps, eps_ajena: Eps):
+        ajeno = self._abrir_caso_ajeno(eps_ajena.codigo)
+        huella_ajena = informe_store._huella(ajeno)
+
+        response = await self._iniciar_sin_conclusion(eps_propia)
+
+        self.assertEqual("creado", response.estado)
+        propio = informe_store.obtener(LlaveCaso(eps_propia.codigo, "001", "691"))
+        self.assertIsNotNone(propio)
+        self.assertIsNot(propio, ajeno)
+        self.assertIsNone(propio.conclusion)
+        self.assertEqual("sesion-propia", propio.sesion_id)
+        self.assertIs(ajeno, informe_store.obtener(LlaveCaso(eps_ajena.codigo, "001", "691")))
+        self.assertEqual(huella_ajena, informe_store._huella(ajeno))
+        self.assertEqual("sesion-ajena", ajeno.sesion_id)
+        self.assertEqual(
+            f"Conclusión de la EPS {eps_ajena.codigo}.",
+            self._abiertos_en_sqlite()[eps_ajena.codigo].conclusion,
+        )
+        self.assertIsNone(self._abiertos_en_sqlite()[eps_propia.codigo].conclusion)
+
+    async def test_emapa_sin_conclusion_no_toca_el_caso_abierto_de_emaq(self):
+        await self._verificar_sentido(self.EMAPA, self.EMAQ)
+
+    async def test_emaq_sin_conclusion_no_toca_el_caso_abierto_de_emapa(self):
+        await self._verificar_sentido(self.EMAQ, self.EMAPA)
+
+    async def test_fallo_del_proveedor_no_borra_el_caso_de_la_otra_eps(self):
+        ajeno = self._abrir_caso_ajeno("020")
+        eps_ctx.set(self.EMAPA)
+
+        class RouterCaido:
+            def generar_json(self, *args, **kwargs):
+                raise ConnectionError("proveedor caído")
+
+        with self.assertRaises(ConnectionError):
+            await iniciar_investigacion(
+                self._request("TEXTO MANUAL"), token="token-prueba", llm_router=RouterCaido(),
+            )
+
+        self.assertIsNone(informe_store.obtener(LlaveCaso("016", "001", "691")))
+        self.assertIs(ajeno, informe_store.obtener(LlaveCaso("020", "001", "691")))
+        self.assertEqual(["020"], list(self._abiertos_en_sqlite()))
 
 
 if __name__ == "__main__":

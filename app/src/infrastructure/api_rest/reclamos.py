@@ -36,6 +36,7 @@ from app.src.application.services.informe.evidencias import construir_evidencias
 from app.src.application.services.informe.informe_service import (
     buscar_y_crear_informe_o_lanzar, crear_informe_desde_datos,
     rehidratar_informe_desde_sysco,
+    InformeExistenteNoUtilizable,
 )
 from app.src.application.services.investigacion.investigacion_service import analizar_medios_en_paralelo
 from app.src.application.services.investigacion.reclamo_service import campo_reclamo
@@ -292,12 +293,21 @@ async def iniciar_investigacion(
 
     # Si el informe no esta en memoria validamos si ya existe para recuperarlo
     try:
-        resumenes_existentes = await run_in_threadpool(
-            rehidratar_informe_desde_sysco,
-            informe,
-            request.datos,
-            llm_router,
-        )
+        try:
+            resumenes_existentes = await run_in_threadpool(
+                rehidratar_informe_desde_sysco,
+                informe,
+                request.datos,
+                llm_router,
+            )
+        except InformeExistenteNoUtilizable as e:
+            # La rehidratación valida todo antes de asignar: el informe sigue
+            # como un caso nuevo y el frontend lanza los medios normalmente.
+            logger.warning(
+                "[API /iniciar-investigacion] reclamo=%s | informe existente sin conclusión válida: "
+                "se analiza como reclamo nuevo (%s)", request.codreclamo, e,
+            )
+            resumenes_existentes = None
 
         if resumenes_existentes is not None:
             medios = [
