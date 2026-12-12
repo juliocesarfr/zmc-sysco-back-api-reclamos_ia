@@ -12,7 +12,7 @@ from app.src.infrastructure.api_rest import sesion
 from app.tests.test_evidencias import informe_ejemplo, jwt_prueba
 
 
-async def _sysco_acepta(token):
+async def _sysco_acepta(token, eps):
     return True
 
 

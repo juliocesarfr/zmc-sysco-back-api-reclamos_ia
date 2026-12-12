@@ -24,6 +24,7 @@ logger = logging.getLogger("api.normativa.articulos")
 
 # Mantenimiento manual de artículos puntuales dentro de una colección ya
 # cargada. Para subir una normativa completa, ver normativa_documentos.py.
+from app.src.infrastructure.api_rest.permisos import requerir_admin_inferencia
 from app.src.infrastructure.api_rest.sesion import requerir_sesion_emapa
 router = APIRouter(prefix="/normativa/articulos", tags=["normativa-articulos"], dependencies=[Depends(requerir_sesion_emapa)])
 
@@ -71,7 +72,7 @@ async def buscar_articulo(
     )
 
 
-@router.put("", response_model=ActualizarArticuloResponse)
+@router.put("", response_model=ActualizarArticuloResponse, dependencies=[Depends(requerir_admin_inferencia)])
 async def actualizar_articulo(request: ActualizarArticuloRequest) -> ActualizarArticuloResponse:
     """Crea o actualiza (upsert) un artículo/numeral puntual en la colección.
 
@@ -115,7 +116,7 @@ async def actualizar_articulo(request: ActualizarArticuloRequest) -> ActualizarA
     )
 
 
-@router.post("/reemplazar", response_model=ReemplazarArticuloResponse)
+@router.post("/reemplazar", response_model=ReemplazarArticuloResponse, dependencies=[Depends(requerir_admin_inferencia)])
 async def reemplazar_articulo(request: ReemplazarArticuloRequest) -> ReemplazarArticuloResponse:
     """Reemplaza un artículo COMPLETO.
 
@@ -191,7 +192,7 @@ async def reemplazar_articulo(request: ReemplazarArticuloRequest) -> ReemplazarA
     )
 
 
-@router.delete("", response_model=EliminarArticuloResponse)
+@router.delete("", response_model=EliminarArticuloResponse, dependencies=[Depends(requerir_admin_inferencia)])
 async def eliminar_articulo(
     article: str | None = Query(None, description="Número de artículo, ej: ARTÍCULO 42"),
     numeral: str | None = Query(None, description="Numeral, ej: 42.1"),

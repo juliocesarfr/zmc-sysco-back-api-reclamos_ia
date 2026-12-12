@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from fastapi import Depends, Request, HTTPException
 
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter, emapa_token_ctx
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa, emapa_token_ctx
 from app.src.infrastructure.config.llm_context import set_llm_ctx
 from app.src.application.services.informe.informe_store import informe_store
 from app.src.application.services.llm.llm_router_service import LlmRouterService
@@ -219,7 +219,7 @@ async def usar_token_emapa(request: Request) -> None:
     auth = auth.strip()
     token = auth[7:].strip() if auth[:7].lower() == "bearer " else auth
     logger.debug("[AUTH] Token de EMAPA recibido para la petición")
-    EmapaHttpAdapter().set_token(token)
+    crear_adaptador_emapa().set_token(token)
 
 
 async def requerir_token_emapa(request: Request) -> str:
@@ -250,7 +250,7 @@ async def asegurar_token_emapa(codreclamo: str) -> None:
         return
     token = informe_store.obtener_token(codreclamo)
     if token:
-        EmapaHttpAdapter().set_token(token)
+        crear_adaptador_emapa().set_token(token)
         logger.debug("[AUTH] Token recuperado del store para reclamo %s", codreclamo)
     else:
         logger.debug("[AUTH] Sin token guardado para reclamo %s; se usará .env", codreclamo)

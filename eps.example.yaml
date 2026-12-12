@@ -1,0 +1,20 @@
+# Registro de EPS. Copia este archivo, ajústalo y apunta YUMI_EPS_CONFIG a él.
+# Sin archivo, el asistente funciona con una sola EPS armada con EMAPA_API_BASE_URL.
+eps:
+  - codigo: "016"
+    nombre: EMAPA San Martín
+    # Hostnames del frontend; se compara solo el hostname (sin esquema ni puerto).
+    dominios:
+      - comercial.emapasanmartin.com
+    # Orígenes CORS adicionales (los dominios de arriba ya quedan permitidos).
+    origenes_cors:
+      - https://yumi.corefk.com
+      - https://asistente-reclamos-emapa.vercel.app
+      - https://asistente-reclamos-emapa-ng.vercel.app
+    sysco_api_base_url: https://comercial.emapasanmartin.com:8889/sysco-comercial/backend
+    # Textos que se usarán en una fase posterior (informes); por ahora solo se cargan.
+    razon_social: ""
+    sigla_informe: ""
+    ciudad: ""
+    destinatario: ""
+    cargo_destinatario: ""

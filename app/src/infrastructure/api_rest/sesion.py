@@ -6,9 +6,10 @@ reclamos (informes, evidencias, fotos…) sin haber iniciado sesión, toda
 petición a esos routers debe traer un token que:
 
 1. sea un JWT con ``exp`` vigente (chequeo local, sin red), y
-2. SYSCO acepte (``seleccionar-sistema`` responde ``EXITO`` con ese token).
+2. el SYSCO de la EPS de la petición lo acepte (``seleccionar-sistema``
+   responde ``EXITO`` con ese token).
 
-El resultado de (2) se guarda en memoria por un rato (por hash del token) para
+El resultado de (2) se guarda en memoria por un rato (por EPS y hash del token) para
 no consultar a SYSCO en cada petición. Si SYSCO no responde, se rechaza (falla
 cerrada), salvo que el token ya estuviera verificado en caché.
 """
@@ -23,7 +24,9 @@ import time
 import httpx
 from fastapi import HTTPException, Request
 
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
+from app.src.infrastructure.api_rest.eps import resolver_eps
+from app.src.infrastructure.config.registro_eps import Eps
 from app.src.infrastructure.config.settings import settings
 
 logger = logging.getLogger("api.sesion")
@@ -86,8 +89,12 @@ def identidad_del_token_verificado(token: str) -> tuple[str | None, str | None]:
     return codigo("codemp"), codigo("codusu")
 
 
-async def _sysco_acepta(token: str) -> bool:
-    url = f"{settings.emapa_api_base_url}{_RUTA_VERIFICACION}"
+def clave_de_verificacion(eps: Eps, token: str) -> str:
+    return f"{eps.codigo}:{hashlib.sha256(token.encode()).hexdigest()}"
+
+
+async def _sysco_acepta(token: str, eps: Eps) -> bool:
+    url = f"{eps.sysco_api_base_url}{_RUTA_VERIFICACION}"
     try:
         async with httpx.AsyncClient(timeout=15.0) as cliente:
             r = await cliente.get(url, headers={"Authorization": token, "Accept": "application/json"})
@@ -107,8 +114,9 @@ async def _sysco_acepta(token: str) -> bool:
 
 
 async def requerir_sesion_emapa(request: Request) -> str:
-    """Dependencia de router: exige una sesión de EMAPA válida (401 si no) y
-    fija el token para las consultas a SYSCO de esta petición."""
+    """Dependencia de router: resuelve la EPS de la petición, exige una sesión
+    válida en su SYSCO (401 si no) y fija el token para las consultas de esta petición."""
+    eps = await resolver_eps(request)
     token = _token_del_header(request)
     if not token:
         raise HTTPException(status_code=401, detail=SESION_REQUERIDA)
@@ -119,21 +127,21 @@ async def requerir_sesion_emapa(request: Request) -> str:
         raise HTTPException(status_code=401, detail=SESION_VENCIDA)
 
     if settings.emapa_verificar_sesion:
-        clave = hashlib.sha256(token.encode()).hexdigest()
+        clave = clave_de_verificacion(eps, token)
         cacheado = _cache.get(clave)
         if cacheado and cacheado[1] > ahora:
             valido = cacheado[0]
         else:
-            valido = await _sysco_acepta(token)
+            valido = await _sysco_acepta(token, eps)
             vence = min(exp, ahora + _TTL_VALIDO) if valido else ahora + _TTL_INVALIDO
             _cache[clave] = (valido, vence)
             if len(_cache) > 2000:  # limpieza simple de entradas vencidas
-                for k, (_, v) in list(_cache.items()):
-                    if v <= ahora:
-                        _cache.pop(k, None)
+                for clave_guardada, (_, vencimiento) in list(_cache.items()):
+                    if vencimiento <= ahora:
+                        _cache.pop(clave_guardada, None)
         if not valido:
-            logger.info("[SESION] Token rechazado por SYSCO")
+            logger.info("[SESION] Token rechazado por SYSCO (EPS %s)", eps.codigo)
             raise HTTPException(status_code=401, detail=SESION_VENCIDA)
 
-    EmapaHttpAdapter().set_token(token)
+    crear_adaptador_emapa().set_token(token)
     return token

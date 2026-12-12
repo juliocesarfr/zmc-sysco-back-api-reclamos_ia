@@ -37,7 +37,7 @@ from app.src.infrastructure.api_rest.schemas.investigacion import (
     ProblemaInforme,
     ProblemaNormadoSchema,
 )
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
 from app.src.application.usecase.pasos.conclusion import PasoConclusion
 from app.src.application.usecase.pasos.analisis_medio import PasoAnalisisMedio
 from app.src.application.services.informe.evidencias import evento_evidencias
@@ -114,7 +114,7 @@ async def tecnico_operacional_stream(
         medio_id = "tecnico_operacional"
         medio_nombre = "Informe Técnico Operacional"
         try:
-            analista = PasoAnalisisMedio(EmapaHttpAdapter(), llm_router, model=modelo)
+            analista = PasoAnalisisMedio(crear_adaptador_emapa(), llm_router, model=modelo)
             datos, problemas, _ = await run_in_threadpool(
                 analista.preprocesar,
                 medio_id, medio_nombre, codsuc, codcliente, meses, None, None, ruta_pdf,
@@ -178,42 +178,42 @@ async def tecnico_operacional_stream(
 async def inspeccion_externa_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "inspeccion_externa", "Inspección Externa", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "inspeccion_externa", "Inspección Externa", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/inspeccion-interna/stream", tags=["interactivo"])
 async def inspeccion_interna_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "inspeccion_interna", "Inspección Interna", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "inspeccion_interna", "Inspección Interna", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/tarjeta-lectura/stream", tags=["interactivo"])
 async def tarjeta_lectura_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "tarjeta_lectura", "Tarjeta de Lecturas", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "tarjeta_lectura", "Tarjeta de Lecturas", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/corte-reapertura/stream", tags=["interactivo"])
 async def corte_reapertura_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "corte_reapertura", "Cortes y Reaperturas", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "corte_reapertura", "Cortes y Reaperturas", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/record-facturacion/stream", tags=["interactivo"])
 async def record_facturacion_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "record_facturacion", "Record de Facturación", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "record_facturacion", "Record de Facturación", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/saldo-detalle/stream", tags=["interactivo"])
 async def saldo_detalle_stream(request: BuscarReclamoRequest, llm_router: LlmRouterService = Depends(get_llm_router)) -> StreamingResponse:
     """Versión streaming: emite preprocesamiento y luego el resumen del LLM.
     Pensada para uso interactivo (el frontend muestra progreso en vivo)."""
-    return stream_analisis_medio(request, "saldo_detalle", "Saldo Detalle", EmapaHttpAdapter(), llm_router)
+    return stream_analisis_medio(request, "saldo_detalle", "Saldo Detalle", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/fundamentar-normativa/stream", tags=["interactivo"])

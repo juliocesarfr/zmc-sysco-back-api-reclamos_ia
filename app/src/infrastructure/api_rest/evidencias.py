@@ -20,7 +20,7 @@ from app.src.application.services.informe.evidencias import construir_evidencias
 from app.src.application.services.informe.fotos_evidencia import FotosEvidenciaService
 from app.src.core.model.informe_atencion import InformeAtencion
 from app.src.infrastructure.api_rest.casos_deps import requerir_informe_para_consulta
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
 from app.src.infrastructure.api_rest.deps import usar_token_emapa, requerir_token_emapa
 from app.src.infrastructure.api_rest.schemas.evidencias import EvidenciasResponse, FotosEvidenciaResponse, ResumenEvidenciasResponse
 
@@ -66,7 +66,7 @@ async def obtener_fotos_evidencia(
     suministro = codcliente or informe.suministro
 
     def _consultar():
-        adaptador = EmapaHttpAdapter()
+        adaptador = crear_adaptador_emapa()
         adaptador.set_token(token)  # el hilo no hereda el ContextVar de la petición
         return FotosEvidenciaService(adaptador).obtener(
             informe, codsuc, suministro, refrescar=refrescar, caso_id=caso_id,

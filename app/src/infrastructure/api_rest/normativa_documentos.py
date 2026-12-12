@@ -24,6 +24,7 @@ logger = logging.getLogger("api.normativa.documentos")
 # Ingesta de normativas completas (un documento -> una colección en Qdrant).
 # Para mantenimiento de un artículo puntual dentro de una colección ya
 # cargada, ver normativa_articulos.py.
+from app.src.infrastructure.api_rest.permisos import requerir_admin_inferencia
 from app.src.infrastructure.api_rest.sesion import requerir_sesion_emapa
 router = APIRouter(prefix="/normativa/documentos", tags=["normativa-documentos"], dependencies=[Depends(requerir_sesion_emapa)])
 
@@ -34,7 +35,7 @@ def sanitize_filename(filename: str) -> str:
     return name
 
 
-@router.post("", response_model=VectorizarMarkdownResponse)
+@router.post("", response_model=VectorizarMarkdownResponse, dependencies=[Depends(requerir_admin_inferencia)])
 async def cargar_markdown(file: UploadFile = File(...)) -> VectorizarMarkdownResponse:
     """Sube un documento en Markdown, lo trocea y lo indexa como una nueva
     colección en Qdrant (el nombre de la colección se deriva del nombre del
@@ -62,7 +63,7 @@ async def cargar_markdown(file: UploadFile = File(...)) -> VectorizarMarkdownRes
     )
 
 
-@router.post("/pdf", response_model=VectorizarPdfResponse)
+@router.post("/pdf", response_model=VectorizarPdfResponse, dependencies=[Depends(requerir_admin_inferencia)])
 async def cargar_pdf(
     file: UploadFile = File(...),
     coleccion: str = Form(...),

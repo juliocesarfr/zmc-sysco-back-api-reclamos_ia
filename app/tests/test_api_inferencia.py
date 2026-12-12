@@ -73,7 +73,7 @@ class ApiInferenciaTests(unittest.TestCase):
         self.admin = {"Authorization": "Bearer " + token_prueba("JUANPI")}
         self.analista = {"Authorization": "Bearer " + token_prueba()}
         sesion._cache.clear()
-        async def aceptar(token):
+        async def aceptar(token, eps):
             return True
         self.patches = [
             patch.object(sesion, "_sysco_acepta", new=aceptar),
@@ -164,7 +164,7 @@ class ApiInferenciaTests(unittest.TestCase):
     def test_token_vencido_y_token_rechazado_no_acceden(self):
         headers = {"Authorization": token_prueba("JUANPI", exp=time.time() - 60)}
         self.assertEqual(self.client.get("/sesion/me", headers=headers).status_code, 401)
-        async def rechazar(token):
+        async def rechazar(token, eps):
             return False
         sesion._cache.clear()
         with patch.object(sesion, "_sysco_acepta", new=rechazar):

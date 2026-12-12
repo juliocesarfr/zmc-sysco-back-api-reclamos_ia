@@ -118,6 +118,14 @@ class Settings(BaseSettings):
     # endpoints con datos de reclamos. Solo desactivar en desarrollo/pruebas.
     emapa_verificar_sesion: bool = True
 
+    # Registro de EPS (YAML o JSON). Vacío = una sola EPS armada con
+    # EMAPA_API_BASE_URL.
+    yumi_eps_config: str = ""
+    # Orígenes CORS extra separados por coma (desarrollo, pruebas). Los de las
+    # EPS salen del registro.
+    cors_origins: str = ""
+    cors_permitir_localhost: bool = True
+
 
     # --- Configuración de la API de Qdrant ---
     qdrant_url: str = "http://127.0.0.1:6333"

@@ -185,7 +185,7 @@ def jwt_prueba(segundos: int = 3600) -> str:
     return f"{b64({'alg': 'HS256'})}.{b64({'sub': 'prueba', 'exp': int(time.time()) + segundos})}.firma"
 
 
-async def _sysco_acepta_prueba(token):
+async def _sysco_acepta_prueba(token, eps):
     return True
 
 
@@ -222,7 +222,7 @@ class TestEndpoints(unittest.TestCase):
         self.assertEqual(self.client.get("/reclamos/en-memoria", headers=vencido).status_code, 401)
 
     def test_token_rechazado_por_sysco(self):
-        async def rechaza(token):
+        async def rechaza(token, eps):
             return False
         with patch.object(sesion, "_sysco_acepta", new=rechaza):
             r = self.client.get("/reclamos/en-memoria", headers={"Authorization": jwt_prueba()})

@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from typing import Any, Optional
 import httpx
 
+from app.src.infrastructure.config.registro_eps import eps_ctx
 from app.src.infrastructure.config.settings import settings
 from app.src.infrastructure.adapters.http_client import http_get_json, http_post_json, EmapaSinDatosError
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
@@ -53,24 +54,20 @@ class EmapaHttpAdapter(PuertoEmapaAPI):
         """Fija el token de EMAPA para la petición en curso."""
         if token and token.strip():
             emapa_token_ctx.set(token.strip())
-            logger.info("[EMAPA] Token fijado en ContextVar (primeros 20 chars): %s…", token.strip()[:20])
+            logger.debug("[EMAPA] Token fijado en ContextVar")
         else:
             logger.warning("[EMAPA] set_emapa_token llamado con token vacío o None")
             
     def _get_url(self, path: str) -> str:
-        return f"{settings.emapa_api_base_url}{path}"
+        eps = eps_ctx.get()
+        base = eps.sysco_api_base_url if eps is not None else settings.emapa_api_base_url
+        return f"{base}{path}"
         
     def _get_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         ctx_token = emapa_token_ctx.get()
         env_token = settings.emapa_access_token
         token = ctx_token or env_token
-        logger.info(
-            "[EMAPA] _get_headers → ctx_token=%s | env_token=%s | usando=%s",
-            f"{ctx_token[:20]}…" if ctx_token else None,
-            f"{env_token[:20]}…" if env_token else None,
-            "ctx" if ctx_token else ("env" if env_token else "NINGUNO"),
-        )
         if token:
             headers["Authorization"] = f"Bearer {token}"
         else:
@@ -181,3 +178,8 @@ class EmapaHttpAdapter(PuertoEmapaAPI):
         if isinstance(ultimo, EmapaSinDatosError):
             return {"data": []}
         raise ultimo  # type: ignore[misc]
+
+
+def crear_adaptador_emapa() -> EmapaHttpAdapter:
+    """Adaptador de la petición en curso: toma la URL de la EPS y el token del contexto."""
+    return EmapaHttpAdapter()

@@ -26,7 +26,7 @@ from app.src.infrastructure.api_rest.schemas.investigacion import (
     ActualizarFundamentacionRequest,
     ActualizarFundamentacionResponse,
 )
-from app.src.infrastructure.adapters.emapa_http_adapter import EmapaHttpAdapter
+from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
 from app.src.application.usecase.pasos.objetivos import PasoObjetivos
 from app.src.application.services.contexto.traza_objetivos import registrar_objetivos
 from app.src.application.usecase.pasos.conclusion import PasoConclusion
@@ -119,7 +119,7 @@ async def inspeccion_externa(request: BuscarReclamoRequest, llm_router: LlmRoute
     """Analiza la inspección externa y registra su bloque en el informe.
     Sin streaming: espera el resultado completo. Pensada para flujos
     automatizados sin usuario mirando la pantalla."""
-    return await analizar_medio_y_registrar(request, "inspeccion_externa", "Inspección Externa", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "inspeccion_externa", "Inspección Externa", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/inspeccion-interna", response_model=ResumenMedio, tags=["automatizacion"])
@@ -127,7 +127,7 @@ async def inspeccion_interna(request: BuscarReclamoRequest, llm_router: LlmRoute
     """Analiza la inspección interna y registra su bloque en el informe.
     Sin streaming: espera el resultado completo. Pensada para flujos
     automatizados sin usuario mirando la pantalla."""
-    return await analizar_medio_y_registrar(request, "inspeccion_interna", "Inspección Interna", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "inspeccion_interna", "Inspección Interna", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/tarjeta-lectura", response_model=ResumenMedio, tags=["automatizacion"])
@@ -135,7 +135,7 @@ async def tarjeta_lectura(request: BuscarReclamoRequest, llm_router: LlmRouterSe
     """Analiza la tarjeta de lecturas (micromedición) y registra su bloque.
     Sin streaming: espera el resultado completo. Pensada para flujos
     automatizados sin usuario mirando la pantalla."""
-    return await analizar_medio_y_registrar(request, "tarjeta_lectura", "Tarjeta de Lecturas", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "tarjeta_lectura", "Tarjeta de Lecturas", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/corte-reapertura", response_model=ResumenMedio, tags=["automatizacion"])
@@ -143,7 +143,7 @@ async def corte_reapertura(request: BuscarReclamoRequest, llm_router: LlmRouterS
     """Analiza los cortes/reaperturas y registra su bloque en el informe.
     Requiere que se haya analizado antes la tarjeta de lecturas (fija la
     ventana). Sin streaming: pensada para flujos automatizados."""
-    return await analizar_medio_y_registrar(request, "corte_reapertura", "Cortes y Reaperturas", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "corte_reapertura", "Cortes y Reaperturas", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/record-facturacion", response_model=ResumenMedio, tags=["automatizacion"])
@@ -152,7 +152,7 @@ async def record_facturacion(request: BuscarReclamoRequest, llm_router: LlmRoute
     por promedio) y registra su bloque. Requiere que se haya analizado antes la
     tarjeta de lecturas (fija la ventana de meses). Sin streaming: pensada para
     flujos automatizados."""
-    return await analizar_medio_y_registrar(request, "record_facturacion", "Record de Facturación", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "record_facturacion", "Record de Facturación", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/saldo-detalle", response_model=ResumenMedio, tags=["automatizacion"])
@@ -160,7 +160,7 @@ async def saldo_detalle(request: BuscarReclamoRequest, llm_router: LlmRouterServ
     """Analiza el saldo-detalle (pagos por mes: cobro indebido, mora y meses
     pendientes) y registra su bloque. Requiere que se haya analizado antes la
     tarjeta de lecturas (fija la ventana). Sin streaming: flujos automatizados."""
-    return await analizar_medio_y_registrar(request, "saldo_detalle", "Saldo Detalle", EmapaHttpAdapter(), llm_router)
+    return await analizar_medio_y_registrar(request, "saldo_detalle", "Saldo Detalle", crear_adaptador_emapa(), llm_router)
 
 
 @router.post("/fundamentar-normativa", response_model=InformeResponse, tags=["automatizacion"])
