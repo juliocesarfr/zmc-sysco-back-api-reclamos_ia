@@ -98,6 +98,9 @@ class RegistroEps:
     def unica(self) -> Eps | None:
         return self._entidades[0] if len(self._entidades) == 1 else None
 
+    def buscar_por_codigo(self, codigo: str) -> Eps | None:
+        return next((eps for eps in self._entidades if eps.codigo == codigo), None)
+
     def buscar_por_origen(self, origen: str | None) -> Eps | None:
         hostname = hostname_de(origen)
         return self._por_hostname.get(hostname) if hostname else None

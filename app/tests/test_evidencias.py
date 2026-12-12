@@ -16,6 +16,7 @@ from app.src.application.services.informe.evidencias import (
 )
 from app.src.application.services.informe.fotos_evidencia import FotosEvidenciaService, clasificar
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.informe_atencion import BloqueMedio, InformeAtencion, ObjetivoInvestigacion
 from app.src.core.model.reclamo import Reclamo
 
@@ -26,8 +27,12 @@ LECTURAS = [(1, 549, 606, "2026-01-18"), (2, 606, 652, "2026-02-19"), (3, 652, 6
             (10, 934, 994, "2026-10-19")]
 
 
+LLAVE_EJEMPLO = LlaveCaso("016", "001", "900001")
+
+
 def informe_ejemplo(codreclamo="900001") -> InformeAtencion:
-    inf = InformeAtencion(numero="X", fecha=datetime(2026, 10, 20), asunto="A", reclamo=codreclamo, suministro="7053")
+    inf = InformeAtencion(numero="X", fecha=datetime(2026, 10, 20), asunto="A", reclamo=codreclamo, suministro="7053",
+                          eps_codigo="016", codsuc="001")
     inf.datos_reclamo = Reclamo(
         codcliente="7053", clasificacion_reclamo="A1. CONSUMO MEDIDO", meses_reclamados="SETIEMBRE-2026",
         fecha_recepcion="2026-10-01", fecha_notificacion_inspeccion="2026-10-09 14:35:00.0",
@@ -199,13 +204,13 @@ class TestEndpoints(unittest.TestCase):
     def setUp(self):
         FotosEvidenciaService.limpiar_cache()
         sesion._cache.clear()
-        informe_store._data["900001"] = informe_ejemplo()
+        informe_store._data[LLAVE_EJEMPLO] = informe_ejemplo()
         self._sysco = patch.object(sesion, "_sysco_acepta", new=_sysco_acepta_prueba)
         self._sysco.start()
 
     def tearDown(self):
         self._sysco.stop()
-        informe_store._data.pop("900001", None)
+        informe_store._data.pop(LLAVE_EJEMPLO, None)
 
     def test_evidencias(self):
         r = self.client.get("/reclamos/900001/evidencias", headers=self.auth)

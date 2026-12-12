@@ -1,4 +1,4 @@
-"""Almacén del InformeAtencion, indexado por codreclamo.
+"""Almacén del InformeAtencion, indexado por la llave del caso (EPS, sucursal, reclamo).
 
 El informe se crea al buscar el reclamo (metadatos) y se va llenando con un
 BloqueMedio por cada medio probatorio analizado.
@@ -25,12 +25,16 @@ import shutil
 from dataclasses import asdict
 from pathlib import Path
 from datetime import datetime
+from typing import NamedTuple
+
+from fastapi import HTTPException
 
 from app.src.application.ports.caso_repository_port import PuertoRepositorioCasos
 from app.src.application.services.informe.artefactos import (
     ORIGEN_ANALISTA, marcar_origen, tipo_resumen,
 )
 from app.src.application.services.informe.hechos import asegurar_ids_hechos, asignar_ids_bloque
+from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.informe_atencion import InformeAtencion, BloqueMedio
 from app.src.core.model.reclamo import Reclamo
 from app.src.application.services.informe.regimen_consumo import actualizar_regimen_consumo
@@ -73,21 +77,38 @@ class ReclamoEnAtencionError(Exception):
         )
 
 
+class CasoAmbiguoError(HTTPException):
+    """El reclamo existe en más de una sucursal de la EPS y la petición no dijo cuál."""
+
+    def __init__(self, codreclamo: str, sucursales: list[str]):
+        super().__init__(
+            status_code=409,
+            detail=(
+                f"El reclamo {codreclamo} está en atención en más de una sucursal "
+                f"({', '.join(sucursales)}). Indica la sucursal (codsuc)."
+            ),
+        )
+
+
+class TokenGuardado(NamedTuple):
+    eps_codigo: str
+    token: str
+
+
 class InformeAtencionStore:
 
     def __init__(self):
-        self._data: dict[str, InformeAtencion] = {}
+        self._data: dict[LlaveCaso, InformeAtencion] = {}
         # Token de EMAPA con el que se buscó cada reclamo. Se guarda al buscar
         # el reclamo y se reutiliza en los demás pasos (investigación) de ese
-        # mismo reclamo. Indexado por codreclamo para no mezclar reclamos que
-        # se atienden en paralelo.
-        self._tokens: dict[str, str] = {}
+        # mismo caso, junto con la EPS a la que pertenece ese token.
+        self._tokens: dict[LlaveCaso, TokenGuardado] = {}
         self._lock = threading.Lock()
         # Persistencia opcional (sin repositorio, el store funciona solo en
         # memoria, como en las pruebas). _huellas evita reescribir un informe
         # que no cambió desde la última vez que se guardó.
         self._repo: PuertoRepositorioCasos | None = None
-        self._huellas: dict[str, str] = {}
+        self._huellas: dict[LlaveCaso, str] = {}
 
     # ------------------------------------------------------------------ #
     # Persistencia
@@ -103,8 +124,8 @@ class InformeAtencionStore:
             recuperados = repo.cargar_abiertos()
             for informe in recuperados:
                 actualizar_regimen_consumo(informe)
-                self._data[informe.reclamo] = informe
-                self._huellas[informe.reclamo] = self._huella(informe)
+                self._data[informe.llave] = informe
+                self._huellas[informe.llave] = self._huella(informe)
         logger.info("[INFORME_STORE] Persistencia activa; atenciones recuperadas=%d", len(recuperados))
         return len(recuperados)
 
@@ -118,14 +139,14 @@ class InformeAtencionStore:
             return
         asegurar_ids_hechos(informe)
         huella = self._huella(informe)
-        if self._huellas.get(informe.reclamo) == huella:
+        if self._huellas.get(informe.llave) == huella:
             return
         try:
             self._repo.guardar(informe)
         except Exception:  # noqa: BLE001
             logger.exception("[INFORME_STORE] No se pudo persistir el reclamo %s", informe.reclamo)
             return
-        self._huellas[informe.reclamo] = huella
+        self._huellas[informe.llave] = huella
 
     def persistir_cambios(self) -> None:
         """Guarda los informes que cambiaron desde la última sincronización."""
@@ -137,16 +158,18 @@ class InformeAtencionStore:
 
     def _nuevo_informe(
         self,
-        codreclamo: str,
+        llave: LlaveCaso,
         suministro: str,
         datos_reclamo: Reclamo | None = None,
         creado_por: str | None = None,
     ) -> InformeAtencion:
         return InformeAtencion(
-            numero=f"{codreclamo}-{datetime.now():%Y}-EMAPA-SM",
+            numero=f"{llave.codreclamo}-{datetime.now():%Y}-EMAPA-SM",
             fecha=datetime.now(),
             asunto=ASUNTO_DEFAULT,
-            reclamo=codreclamo,
+            reclamo=llave.codreclamo,
+            eps_codigo=llave.eps_codigo,
+            codsuc=llave.codsuc,
             suministro=suministro,
             destinatario=DESTINATARIO_DEFAULT,
             datos_reclamo=datos_reclamo,
@@ -155,7 +178,7 @@ class InformeAtencionStore:
 
     def crear_metadata(
         self,
-        codreclamo: str,
+        llave: LlaveCaso,
         suministro: str,
         datos_reclamo: Reclamo | None = None,
         sesion_id: str | None = None,
@@ -174,10 +197,10 @@ class InformeAtencionStore:
           esa otra ventana.
         """
         with self._lock:
-            existente = self._data.get(codreclamo)
+            existente = self._data.get(llave)
             if existente is not None:
                 if existente.sesion_id and sesion_id and existente.sesion_id != sesion_id:
-                    raise ReclamoEnAtencionError(codreclamo)
+                    raise ReclamoEnAtencionError(llave.codreclamo)
                 existente.suministro = suministro
                 existente.datos_reclamo = datos_reclamo
                 if sesion_id:
@@ -185,22 +208,46 @@ class InformeAtencionStore:
                 logger.info(
                     "[INFORME_STORE] Reclamo %s ya en curso; se refresca metadata "
                     "sin perder avance (bloques=%d)",
-                    codreclamo, len(existente.bloques),
+                    llave.codreclamo, len(existente.bloques),
                 )
                 self._persistir_locked(existente)
                 return existente
 
             informe = self._nuevo_informe(
-                codreclamo, suministro, datos_reclamo, creado_por,
+                llave, suministro, datos_reclamo, creado_por,
             )
             informe.sesion_id = sesion_id
-            self._data[codreclamo] = informe
-            logger.info("[INFORME_STORE] Metadatos creados para reclamo %s", codreclamo)
+            self._data[llave] = informe
+            logger.info("[INFORME_STORE] Metadatos creados para reclamo %s", llave.codreclamo)
             self._persistir_locked(informe)
             return informe
 
-    def obtener(self, codreclamo: str) -> InformeAtencion | None:
-        return self._data.get(codreclamo)
+    def obtener(self, llave: LlaveCaso) -> InformeAtencion | None:
+        return self._data.get(llave)
+
+    def buscar_llaves(self, eps_codigo: str, codreclamo: str) -> list[LlaveCaso]:
+        """Casos abiertos de la EPS con ese reclamo, uno por sucursal."""
+        with self._lock:
+            return sorted(
+                llave for llave in self._data
+                if llave.eps_codigo == eps_codigo and llave.codreclamo == codreclamo
+            )
+
+    def resolver_llave(self, eps_codigo: str, codreclamo: str, codsuc: str | None = None) -> LlaveCaso:
+        """Llave del caso de la petición. Con ``codsuc`` es directa; sin él se
+        busca por (EPS, reclamo): uno solo se usa, varios piden indicar la
+        sucursal y ninguno devuelve una llave sin sucursal que no existe, para
+        que quien llame responda 404."""
+        if codsuc:
+            return LlaveCaso(eps_codigo, codsuc, codreclamo)
+        logger.info(
+            "[INFORME_STORE] Petición sin codsuc para el reclamo %s (EPS %s): se busca por EPS y reclamo; "
+            "respaldo para el frontend anterior.", codreclamo, eps_codigo,
+        )
+        llaves = self.buscar_llaves(eps_codigo, codreclamo)
+        if len(llaves) > 1:
+            raise CasoAmbiguoError(codreclamo, [llave.codsuc for llave in llaves])
+        return llaves[0] if llaves else LlaveCaso(eps_codigo, "", codreclamo)
 
     @staticmethod
     def _invalidar_decision_locked(informe: InformeAtencion, motivo: str) -> None:
@@ -235,18 +282,18 @@ class InformeAtencionStore:
         informe.origen_decision = None
         informe.dictamen = None
 
-    def invalidar_decision(self, codreclamo: str, motivo: str) -> bool:
+    def invalidar_decision(self, llave: LlaveCaso, motivo: str) -> bool:
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             self._invalidar_decision_locked(informe, motivo)
             self._persistir_locked(informe)
             return True
 
-    def listar_metadatos(self) -> list[dict]:
-        """Metadatos mínimos de cada informe vivo en memoria (codreclamo +
-        codcliente + sesion_id + veredicto). Sirve para que el frontend
+    def listar_metadatos(self, eps_codigo: str) -> list[dict]:
+        """Metadatos mínimos de cada informe vivo en memoria de la EPS (codreclamo +
+        codsuc + codcliente + sesion_id + veredicto). Sirve para que el frontend
         reconstruya la cola de reclamos desde el SERVIDOR —fuente de verdad
         compartida entre navegadores— y no solo desde su localStorage (que es
         por-navegador). Con codreclamo + codcliente basta para pintar la tarjeta
@@ -254,7 +301,8 @@ class InformeAtencionStore:
         with self._lock:
             return [
                 {
-                    "codreclamo": codreclamo,
+                    "codreclamo": llave.codreclamo,
+                    "codsuc": llave.codsuc,
                     "codcliente": (
                         informe.datos_reclamo.codcliente
                         if informe.datos_reclamo else None
@@ -263,10 +311,11 @@ class InformeAtencionStore:
                     "creado_por": informe.creado_por,
                     "veredicto": informe.veredicto,
                 }
-                for codreclamo, informe in self._data.items()
+                for llave, informe in self._data.items()
+                if llave.eps_codigo == eps_codigo
             ]
 
-    def eliminar(self, codreclamo: str, descartar: bool = False) -> bool:
+    def eliminar(self, llave: LlaveCaso, descartar: bool = False) -> bool:
         """Cierra la atención de un reclamo: quita su informe y token de la
         memoria del servidor. Se llama al terminar el flujo completo (tras
         guardar la resolución), para no acumular informes de reclamos ya
@@ -275,53 +324,54 @@ class InformeAtencionStore:
         En la base de datos la atención queda como ``finalizado`` (se conserva
         su historial); con ``descartar=True`` (un inicio que falló) se borra."""
         with self._lock:
-            informe = self._data.pop(codreclamo, None)
+            informe = self._data.pop(llave, None)
             existia = informe is not None
-            self._tokens.pop(codreclamo, None)
-            self._huellas.pop(codreclamo, None)
+            self._tokens.pop(llave, None)
+            self._huellas.pop(llave, None)
             if self._repo is not None:
                 try:
                     if informe is not None and not descartar:
                         self._repo.guardar(informe)
-                    self._repo.cerrar(codreclamo, descartar=descartar)
+                    self._repo.cerrar(llave, descartar=descartar)
                 except Exception:  # noqa: BLE001
-                    logger.exception("[INFORME_STORE] No se pudo cerrar el reclamo %s en la BD", codreclamo)
+                    logger.exception("[INFORME_STORE] No se pudo cerrar el reclamo %s en la BD", llave.codreclamo)
         documento = informe.documento_tecnico_operacional if informe else None
         ruta = Path(documento["ruta"]) if documento and documento.get("ruta") else None
         if ruta and ruta.parent.exists():
             shutil.rmtree(ruta.parent)
-        logger.info("[INFORME_STORE] Reclamo %s eliminado de memoria (existia=%s)", codreclamo, existia)
+        logger.info("[INFORME_STORE] Reclamo %s eliminado de memoria (existia=%s)", llave.codreclamo, existia)
         return existia
 
-    def guardar_documento_tecnico_operacional(self, codreclamo: str, documento: dict) -> None:
+    def guardar_documento_tecnico_operacional(self, llave: LlaveCaso, documento: dict) -> None:
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
-                raise KeyError(f"No hay un informe en curso para el reclamo {codreclamo}.")
+                raise KeyError(f"No hay un informe en curso para el reclamo {llave.codreclamo}.")
             informe.documento_tecnico_operacional = documento
             self._persistir_locked(informe)
 
-    def obtener_documento_tecnico_operacional(self, codreclamo: str) -> dict | None:
-        informe = self._data.get(codreclamo)
+    def obtener_documento_tecnico_operacional(self, llave: LlaveCaso) -> dict | None:
+        informe = self._data.get(llave)
         return informe.documento_tecnico_operacional if informe else None
 
-    def guardar_token(self, codreclamo: str, token: str) -> None:
-        """Asocia el token de EMAPA al reclamo (se fija al buscar el reclamo)."""
+    def guardar_token(self, llave: LlaveCaso, token: str) -> None:
+        """Asocia el token de EMAPA al caso (se fija al buscar el reclamo) y
+        recuerda de qué EPS es."""
         with self._lock:
-            self._tokens[codreclamo] = token
-        logger.info("[INFORME_STORE] Token EMAPA guardado para reclamo %s", codreclamo)
+            self._tokens[llave] = TokenGuardado(llave.eps_codigo, token)
+        logger.info("[INFORME_STORE] Token EMAPA guardado para reclamo %s", llave.codreclamo)
 
-    def obtener_token(self, codreclamo: str) -> str | None:
-        """Token con el que se buscó el reclamo, o None si no se guardó."""
-        return self._tokens.get(codreclamo)
+    def obtener_token(self, llave: LlaveCaso) -> TokenGuardado | None:
+        """Token con el que se buscó el reclamo y su EPS, o None si no se guardó."""
+        return self._tokens.get(llave)
 
-    def actualizar_resumen(self, codreclamo: str, medio_id: str, resumen: str) -> bool:
+    def actualizar_resumen(self, llave: LlaveCaso, medio_id: str, resumen: str) -> bool:
         """Edita a mano el resumen (texto narrativo) de un medio ya analizado,
         sin tocar los `problemas` estructurados de ese bloque. Invalida la
         decisión automática vigente y archiva sus documentos derivados.
         Devuelve False si no hay informe o no hay bloque para ese medio."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             bloque = next((b for b in informe.bloques if b.medio_id == medio_id), None)
@@ -333,42 +383,42 @@ class InformeAtencionStore:
             self._persistir_locked(informe)
             logger.info(
                 "[INFORME_STORE] Resumen editado a mano: reclamo=%s medio=%s",
-                codreclamo, medio_id,
+                llave.codreclamo, medio_id,
             )
             return True
 
-    def actualizar_conclusion(self, codreclamo: str, texto: str) -> bool:
+    def actualizar_conclusion(self, llave: LlaveCaso, texto: str) -> bool:
         """Edita a mano el párrafo de conclusión, sin tocar el veredicto ni
         regenerar nada. Devuelve False si no hay informe para ese reclamo."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             informe.conclusion = texto
             marcar_origen(informe, "conclusion", ORIGEN_ANALISTA)
             self._persistir_locked(informe)
-            logger.info("[INFORME_STORE] Conclusión editada a mano: reclamo=%s", codreclamo)
+            logger.info("[INFORME_STORE] Conclusión editada a mano: reclamo=%s", llave.codreclamo)
             return True
 
-    def actualizar_fundamentacion(self, codreclamo: str, texto: str) -> bool:
+    def actualizar_fundamentacion(self, llave: LlaveCaso, texto: str) -> bool:
         """Edita a mano el párrafo de fundamentación normativa, sin re-seleccionar
         problemas ni regenerar nada. Devuelve False si no hay informe."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             self._invalidar_decision_locked(informe, "edición de la fundamentación")
             informe.fundamentacion_normativa = texto
             marcar_origen(informe, "fundamentacion", ORIGEN_ANALISTA)
             self._persistir_locked(informe)
-            logger.info("[INFORME_STORE] Fundamentación editada a mano: reclamo=%s", codreclamo)
+            logger.info("[INFORME_STORE] Fundamentación editada a mano: reclamo=%s", llave.codreclamo)
             return True
 
-    def actualizar_propuesta(self, codreclamo: str, texto: str) -> bool:
+    def actualizar_propuesta(self, llave: LlaveCaso, texto: str) -> bool:
         """Edita a mano el texto de la propuesta de conciliación (de la
         empresa). Devuelve False si no hay informe para ese reclamo."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             if informe.propuesta_conciliacion is None:
@@ -376,12 +426,12 @@ class InformeAtencionStore:
             informe.propuesta_conciliacion.propuesta_empresa = texto
             marcar_origen(informe, "conciliacion", ORIGEN_ANALISTA)
             self._persistir_locked(informe)
-            logger.info("[INFORME_STORE] Propuesta editada a mano: reclamo=%s", codreclamo)
+            logger.info("[INFORME_STORE] Propuesta editada a mano: reclamo=%s", llave.codreclamo)
             return True
 
     def actualizar_conciliacion(
         self,
-        codreclamo: str,
+        llave: LlaveCaso,
         propuesta_reclamante: str | None = None,
         puntos_acuerdo: str | None = None,
         puntos_desacuerdo: str | None = None,
@@ -392,7 +442,7 @@ class InformeAtencionStore:
         ``actualizar_propuesta``). Solo pisa los campos que vengan no-None.
         Devuelve la entidad actualizada, o None si no hay informe para ese reclamo."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return None
             if informe.propuesta_conciliacion is None:
@@ -408,25 +458,25 @@ class InformeAtencionStore:
                 conciliacion.observaciones = observaciones
             marcar_origen(informe, "conciliacion", ORIGEN_ANALISTA)
             self._persistir_locked(informe)
-            logger.info("[INFORME_STORE] Datos de conciliación editados a mano: reclamo=%s", codreclamo)
+            logger.info("[INFORME_STORE] Datos de conciliación editados a mano: reclamo=%s", llave.codreclamo)
             return conciliacion
 
-    def actualizar_resolucion(self, codreclamo: str, texto: str) -> bool:
+    def actualizar_resolucion(self, llave: LlaveCaso, texto: str) -> bool:
         """Edita a mano el texto de la resolución. Devuelve False si no hay
         informe para ese reclamo."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 return False
             informe.resolucion = texto
             marcar_origen(informe, "resolucion", ORIGEN_ANALISTA)
             self._persistir_locked(informe)
-            logger.info("[INFORME_STORE] Resolución editada a mano: reclamo=%s", codreclamo)
+            logger.info("[INFORME_STORE] Resolución editada a mano: reclamo=%s", llave.codreclamo)
             return True
 
     def registrar_bloque(
         self,
-        codreclamo: str,
+        llave: LlaveCaso,
         bloque: BloqueMedio,
         suministro: str | None = None,
         clasificacion: str | None = None,
@@ -439,15 +489,15 @@ class InformeAtencionStore:
         ``origen_resumen`` marca de dónde viene el resumen cuando no lo generó
         Yumi (p.ej. ``"sysco"`` al rehidratar un informe histórico)."""
         with self._lock:
-            informe = self._data.get(codreclamo)
+            informe = self._data.get(llave)
             if informe is None:
                 logger.warning(
                     "[INFORME_STORE] Informe %s inexistente; creando al vuelo",
-                    codreclamo,
+                    llave.codreclamo,
                 )
                 datos_reclamo = Reclamo(clasificacion_reclamo=clasificacion) if clasificacion else None
-                informe = self._nuevo_informe(codreclamo, suministro or codreclamo, datos_reclamo)
-                self._data[codreclamo] = informe
+                informe = self._nuevo_informe(llave, suministro or llave.codreclamo, datos_reclamo)
+                self._data[llave] = informe
 
             if not preservar_decision:
                 self._invalidar_decision_locked(informe, f"nuevo análisis de {bloque.medio_id}")
@@ -473,7 +523,7 @@ class InformeAtencionStore:
             self._persistir_locked(informe)
             logger.info(
                 "[INFORME_STORE] Bloque '%s' registrado en reclamo %s (total=%d)",
-                bloque.medio_id, codreclamo, len(informe.bloques),
+                bloque.medio_id, llave.codreclamo, len(informe.bloques),
             )
             return informe
 

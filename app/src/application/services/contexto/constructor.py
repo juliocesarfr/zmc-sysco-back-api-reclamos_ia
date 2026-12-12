@@ -50,6 +50,8 @@ class Contexto:
     presupuesto_tokens: int = 0
     registro: PuertoRegistroLlamadas | None = None
     max_tokens_respuesta: int | None = None
+    eps_codigo: str | None = None
+    codsuc: str | None = None
 
     # -------------------------------------------------------------- #
     @property
@@ -175,6 +177,8 @@ class Contexto:
             self.registro.registrar_llamada(
                 proveedor=proveedor,
                 codreclamo=self.codreclamo,
+                eps_codigo=self.eps_codigo,
+                codsuc=self.codsuc,
                 paso=self.paso,
                 skill=", ".join(s.id for s in self.skills) or None,
                 skill_version=", ".join(self.versiones_skills) or None,
@@ -246,6 +250,8 @@ class ContextBuilder:
             presupuesto_tokens=spec.presupuesto_tokens,
             registro=self.registro,
             max_tokens_respuesta=spec.max_tokens_respuesta,
+            eps_codigo=(informe.eps_codigo or None) if informe else None,
+            codsuc=(informe.codsuc or None) if informe else None,
         )
         self._ajustar_al_presupuesto(contexto, spec)
         if paso == "objetivos":

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.src.application.services.informe.informe_store import ReclamoEnAtencionError, informe_store
+from app.src.core.model.caso import LlaveCaso
 from app.src.infrastructure.adapters.http_client import EmapaSinDatosError
 from app.src.infrastructure.api_rest import reclamos as rutas
 from app.src.infrastructure.api_rest import sesion
@@ -31,10 +32,10 @@ class TestAbrirAtencion(unittest.TestCase):
     def tearDown(self):
         self._sysco.stop()
         for cod in ("900010", "900011"):
-            informe_store._data.pop(cod, None)
+            informe_store._data.pop(LlaveCaso("016", "001", cod), None)
 
     def test_existente_no_consulta_sysco(self):
-        informe_store._data["900010"] = informe_ejemplo("900010")
+        informe_store._data[LlaveCaso("016", "001", "900010")] = informe_ejemplo("900010")
         with patch.object(rutas, "crear_adaptador_emapa") as fabrica:
             buscar = fabrica.return_value.buscar_reclamo
             r = self.client.get("/reclamos/900010/atencion", headers=self.auth)
@@ -51,10 +52,10 @@ class TestAbrirAtencion(unittest.TestCase):
     def test_crea_desde_sysco_si_no_existe(self):
         datos = {"data": {"codreclamo": "900011"}}
 
-        def crear(datos_, codreclamo, codcliente, token, sesion_id, creado_por):
-            self.assertEqual((codreclamo, codcliente, sesion_id, creado_por), ("900011", "7053", "tab-1", "ana"))
+        def crear(datos_, codreclamo, codsuc, codcliente, token, sesion_id, creado_por):
+            self.assertEqual((codreclamo, codsuc, codcliente, sesion_id, creado_por), ("900011", "001", "7053", "tab-1", "ana"))
             inf = informe_ejemplo("900011")
-            informe_store._data["900011"] = inf
+            informe_store._data[inf.llave] = inf
             return inf
 
         with patch.object(rutas, "crear_adaptador_emapa") as fabrica, \
@@ -83,7 +84,7 @@ class TestAbrirAtencion(unittest.TestCase):
             fabrica.return_value.buscar_reclamo.side_effect = EmapaSinDatosError("x")
             r = self.client.get("/reclamos/900011/atencion", params={"codcliente": "7053"}, headers=self.auth)
         self.assertEqual(r.status_code, 404)
-        self.assertNotIn("900011", informe_store._data)
+        self.assertNotIn(LlaveCaso("016", "001", "900011"), informe_store._data)
 
     def test_otra_sesion_da_409(self):
         with patch.object(rutas, "crear_adaptador_emapa") as fabrica, \

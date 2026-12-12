@@ -23,7 +23,7 @@ from app.src.application.services.informe.artefactos import (
     ORIGEN_GENERADO, artefactos_actuales, firma, origen_de, tipo_resumen,
 )
 from app.src.core.model.conciliacion import Conciliacion
-from app.src.core.model.caso import EncabezadoCasoFinalizado, PaginaCasosFinalizados
+from app.src.core.model.caso import EncabezadoCasoFinalizado, LlaveCaso, PaginaCasosFinalizados
 from app.src.core.model.estadisticas import (
     AgrupacionAtenciones, AtencionesUsuario, DatosAtenciones,
     PuntoAtenciones, TotalesAtenciones,
@@ -202,6 +202,16 @@ MIGRACIONES: list[str] = [
     ALTER TABLE hecho_normativa ADD COLUMN unidad_id TEXT;
     ALTER TABLE hecho_normativa ADD COLUMN norma TEXT;
     """,
+    # 5: la llave de un caso pasa a ser (EPS, sucursal, reclamo). Los casos
+    # anteriores quedan con la EPS heredada y la sucursal 001: datos_reclamo no
+    # guarda la sucursal, así que no hay de dónde sacarla.
+    """
+    ALTER TABLE casos ADD COLUMN eps_codigo TEXT NOT NULL DEFAULT '__EPS_HEREDADA__';
+    ALTER TABLE casos ADD COLUMN codsuc TEXT NOT NULL DEFAULT '001';
+    DROP INDEX IF EXISTS ux_caso_abierto;
+    CREATE UNIQUE INDEX ux_caso_abierto ON casos(eps_codigo, codsuc, codreclamo) WHERE estado = 'en_atencion';
+    CREATE INDEX ix_casos_eps_estado ON casos(eps_codigo, estado);
+    """,
 ]
 
 
@@ -258,8 +268,9 @@ def _en(columna: str, valores: list) -> tuple[str, list]:
 
 class SqliteCasoRepository:
 
-    def __init__(self, ruta: str | Path):
+    def __init__(self, ruta: str | Path, eps_heredada: str = "016"):
         self.ruta = str(ruta)
+        self._eps_heredada = eps_heredada
         if self.ruta != ":memory:":
             Path(self.ruta).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -278,6 +289,7 @@ class SqliteCasoRepository:
             version = self._con.execute("PRAGMA user_version").fetchone()[0]
             for numero, script in enumerate(MIGRACIONES, start=1):
                 if version < numero:
+                    script = script.replace("__EPS_HEREDADA__", self._eps_heredada.replace("'", "''"))
                     self._con.executescript(
                         f"BEGIN;\n{script}\nPRAGMA user_version = {numero};\nCOMMIT;"
                     )
@@ -330,8 +342,8 @@ class SqliteCasoRepository:
             "creado_por": informe.creado_por,
         }
         fila = cur.execute(
-            "SELECT id FROM casos WHERE codreclamo = ? AND estado = ?",
-            (informe.reclamo, ESTADO_ABIERTO),
+            "SELECT id FROM casos WHERE eps_codigo = ? AND codsuc = ? AND codreclamo = ? AND estado = ?",
+            (informe.eps_codigo, informe.codsuc, informe.reclamo, ESTADO_ABIERTO),
         ).fetchone()
         if fila:
             asignaciones = ", ".join(f"{k} = ?" for k in valores)
@@ -340,11 +352,11 @@ class SqliteCasoRepository:
                 (*valores.values(), fila["id"]),
             )
             return fila["id"]
-        columnas = ", ".join(["codreclamo", *valores])
-        marcas = ", ".join("?" for _ in range(len(valores) + 1))
+        columnas = ", ".join(["eps_codigo", "codsuc", "codreclamo", *valores])
+        marcas = ", ".join("?" for _ in range(len(valores) + 3))
         cur.execute(
             f"INSERT INTO casos ({columnas}) VALUES ({marcas})",
-            (informe.reclamo, *valores.values()),
+            (informe.eps_codigo, informe.codsuc, informe.reclamo, *valores.values()),
         )
         return cur.lastrowid
 
@@ -567,15 +579,15 @@ class SqliteCasoRepository:
         duracion_ms: int,
         error: str | None,
         proveedor: str | None = None,
+        eps_codigo: str | None = None,
+        codsuc: str | None = None,
     ) -> None:
         """Guarda qué contexto recibió el modelo y qué respondió. Se asocia a la
         atención abierta del reclamo; si no hay una (p.ej. el caso aún no se
-        guardó), la llamada se registra sin caso."""
+        guardó) o sin EPS y sucursal el reclamo es ambiguo, la llamada se
+        registra sin caso."""
         with self._tx() as cur:
-            caso = cur.execute(
-                "SELECT id FROM casos WHERE codreclamo = ? AND estado = ?",
-                (codreclamo, ESTADO_ABIERTO),
-            ).fetchone() if codreclamo else None
+            caso = self._caso_abierto_de_llamada(cur, codreclamo, eps_codigo, codsuc)
             cur.execute(
                 "INSERT INTO llamadas_llm (caso_id, paso, skill, skill_version, modelo, proveedor, "
                 "capas, system, usuario, respuesta, duracion_ms, error) "
@@ -584,29 +596,45 @@ class SqliteCasoRepository:
                  _dumps(capas), system, usuario, respuesta, duracion_ms, error),
             )
 
-    def cerrar(self, codreclamo: str, descartar: bool = False) -> None:
+    @staticmethod
+    def _caso_abierto_de_llamada(cur, codreclamo, eps_codigo, codsuc):
+        if not codreclamo:
+            return None
+        condiciones, parametros = ["codreclamo = ?", "estado = ?"], [codreclamo, ESTADO_ABIERTO]
+        if eps_codigo:
+            condiciones.append("eps_codigo = ?")
+            parametros.append(eps_codigo)
+        if codsuc:
+            condiciones.append("codsuc = ?")
+            parametros.append(codsuc)
+        filas = cur.execute(
+            f"SELECT id FROM casos WHERE {' AND '.join(condiciones)} LIMIT 2", parametros,
+        ).fetchall()
+        return filas[0] if len(filas) == 1 else None
+
+    def cerrar(self, llave: LlaveCaso, descartar: bool = False) -> None:
         with self._tx() as cur:
             if descartar:
                 cur.execute(
-                    "DELETE FROM casos WHERE codreclamo = ? AND estado = ?",
-                    (codreclamo, ESTADO_ABIERTO),
+                    "DELETE FROM casos WHERE eps_codigo = ? AND codsuc = ? AND codreclamo = ? AND estado = ?",
+                    (*llave, ESTADO_ABIERTO),
                 )
             else:
                 cur.execute(
                     "UPDATE casos SET estado = ?, actualizado_en = datetime('now') "
-                    "WHERE codreclamo = ? AND estado = ?",
-                    (ESTADO_FINALIZADO, codreclamo, ESTADO_ABIERTO),
+                    "WHERE eps_codigo = ? AND codsuc = ? AND codreclamo = ? AND estado = ?",
+                    (ESTADO_FINALIZADO, *llave, ESTADO_ABIERTO),
                 )
 
     # ------------------------------------------------------------------ #
     # Lectura
     # ------------------------------------------------------------------ #
     def listar_finalizados(
-        self, *, usuario: str | None, codigo: str | None,
+        self, *, eps_codigo: str, usuario: str | None, codigo: str | None,
         offset: int, limite: int,
     ) -> PaginaCasosFinalizados:
-        condiciones = ["estado = ?"]
-        parametros: list = [ESTADO_FINALIZADO]
+        condiciones = ["estado = ?", "eps_codigo = ?"]
+        parametros: list = [ESTADO_FINALIZADO, eps_codigo]
         if usuario:
             condiciones.append("UPPER(TRIM(creado_por)) = UPPER(?)")
             parametros.append(usuario)
@@ -623,7 +651,7 @@ class SqliteCasoRepository:
                     f"SELECT COUNT(*) FROM casos WHERE {filtro}", parametros,
                 ).fetchone()[0]
                 filas = self._con.execute(
-                    "SELECT id, codreclamo, suministro, creado_por, estado, actualizado_en "
+                    "SELECT id, codreclamo, codsuc, suministro, creado_por, estado, actualizado_en "
                     f"FROM casos WHERE {filtro} "
                     "ORDER BY actualizado_en DESC, id DESC LIMIT ? OFFSET ?",
                     (*parametros, limite, offset),
@@ -636,7 +664,7 @@ class SqliteCasoRepository:
         return PaginaCasosFinalizados(
             reclamos=[
                 EncabezadoCasoFinalizado(
-                    caso_id=fila["id"], codreclamo=fila["codreclamo"],
+                    caso_id=fila["id"], codreclamo=fila["codreclamo"], codsuc=fila["codsuc"],
                     suministro=fila["suministro"], creado_por=fila["creado_por"],
                     estado=fila["estado"],
                     # datetime('now') de SQLite almacena UTC sin sufijo de zona.
@@ -651,7 +679,7 @@ class SqliteCasoRepository:
 
     def consultar_atenciones(
         self, desde_utc: str, hasta_utc_exclusivo: str,
-        agrupacion: AgrupacionAtenciones,
+        agrupacion: AgrupacionAtenciones, eps_codigo: str,
     ) -> DatosAtenciones:
         # Solo expresiones propias, nunca SQL procedente del cliente.
         periodos = {
@@ -660,36 +688,37 @@ class SqliteCasoRepository:
             "mes": "date(actualizado_en, '-5 hours', 'start of month')",
         }
         periodo = periodos[agrupacion]
-        params = (ESTADO_FINALIZADO, desde_utc, hasta_utc_exclusivo)
-        filtro = "estado = ? AND actualizado_en >= ? AND actualizado_en < ?"
+        params = (ESTADO_FINALIZADO, desde_utc, hasta_utc_exclusivo, eps_codigo)
+        filtro = "estado = ? AND actualizado_en >= ? AND actualizado_en < ? AND eps_codigo = ?"
+        reclamo_unico = "(codsuc || '/' || codreclamo)"
         with self._lock:
             # Una instantánea para que totales, serie y usuarios concuerden
             # incluso si otro escritor confirma un caso durante la consulta.
             self._con.execute("BEGIN")
             try:
                 totales = self._con.execute(
-                    f"SELECT COUNT(*) AS finalizadas, COUNT(DISTINCT codreclamo) AS unicos, "
-                    "(SELECT COUNT(*) FROM casos WHERE estado = ?) AS abiertas "
+                    f"SELECT COUNT(*) AS finalizadas, COUNT(DISTINCT {reclamo_unico}) AS unicos, "
+                    "(SELECT COUNT(*) FROM casos WHERE estado = ? AND eps_codigo = ?) AS abiertas "
                     f"FROM casos WHERE {filtro}",
-                    (ESTADO_ABIERTO, *params),
+                    (ESTADO_ABIERTO, eps_codigo, *params),
                 ).fetchone()
                 serie = self._con.execute(
                     f"SELECT {periodo} AS periodo, COUNT(*) AS finalizadas, "
-                    f"COUNT(DISTINCT codreclamo) AS unicos FROM casos WHERE {filtro} "
+                    f"COUNT(DISTINCT {reclamo_unico}) AS unicos FROM casos WHERE {filtro} "
                     "GROUP BY periodo ORDER BY periodo",
                     params,
                 ).fetchall()
                 usuarios = self._con.execute(
                     "WITH actividad AS ("
-                    "SELECT NULLIF(TRIM(creado_por), '') AS usuario, codreclamo, "
+                    f"SELECT NULLIF(TRIM(creado_por), '') AS usuario, {reclamo_unico} AS reclamo, "
                     "CASE WHEN estado = ? THEN 1 ELSE 0 END AS abierta, "
                     "CASE WHEN estado = ? THEN 1 ELSE 0 END AS finalizada "
-                    f"FROM casos WHERE estado = ? OR ({filtro})"
+                    f"FROM casos WHERE eps_codigo = ? AND (estado = ? OR ({filtro}))"
                     ") SELECT usuario, SUM(finalizada) AS finalizadas, "
-                    "COUNT(DISTINCT CASE WHEN finalizada = 1 THEN codreclamo END) AS unicos, "
+                    "COUNT(DISTINCT CASE WHEN finalizada = 1 THEN reclamo END) AS unicos, "
                     "SUM(abierta) AS abiertas FROM actividad GROUP BY usuario "
                     "ORDER BY finalizadas DESC, abiertas DESC, usuario COLLATE NOCASE",
-                    (ESTADO_ABIERTO, ESTADO_FINALIZADO, ESTADO_ABIERTO, *params),
+                    (ESTADO_ABIERTO, ESTADO_FINALIZADO, eps_codigo, ESTADO_ABIERTO, *params),
                 ).fetchall()
             except BaseException:
                 self._con.execute("ROLLBACK")
@@ -708,14 +737,14 @@ class SqliteCasoRepository:
             ],
         )
 
-    def recuperar_finalizado(self, caso_id: int, codreclamo: str) -> InformeAtencion | None:
+    def recuperar_finalizado(self, caso_id: int, codreclamo: str, eps_codigo: str) -> InformeAtencion | None:
         with self._lock:
             # Reconstruye todas las tablas desde una misma instantánea de lectura.
             self._con.execute("BEGIN")
             try:
                 caso = self._con.execute(
-                    "SELECT * FROM casos WHERE id = ? AND codreclamo = ? AND estado = ?",
-                    (caso_id, codreclamo, ESTADO_FINALIZADO),
+                    "SELECT * FROM casos WHERE id = ? AND codreclamo = ? AND eps_codigo = ? AND estado = ?",
+                    (caso_id, codreclamo, eps_codigo, ESTADO_FINALIZADO),
                 ).fetchone()
                 informe = self._cargar_caso(caso) if caso is not None else None
             except BaseException:
@@ -827,6 +856,8 @@ class SqliteCasoRepository:
             fecha=datetime.fromisoformat(caso["fecha"]) if caso["fecha"] else datetime.now(),
             asunto=caso["asunto"],
             reclamo=caso["codreclamo"],
+            eps_codigo=caso["eps_codigo"],
+            codsuc=caso["codsuc"],
             suministro=caso["suministro"],
             destinatario=caso["destinatario"],
             datos_reclamo=_construir(Reclamo, _loads(caso["datos_reclamo"])),

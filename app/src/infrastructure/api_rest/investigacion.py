@@ -32,6 +32,7 @@ from app.src.application.services.contexto.traza_objetivos import registrar_obje
 from app.src.application.usecase.pasos.conclusion import PasoConclusion
 
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.informe.render import construir_texto_informe
 from app.src.application.services.investigacion.investigacion_service import (
     analizar_medio_y_registrar,
@@ -66,7 +67,8 @@ async def generar_objetivos(
         version_inferencia=getattr(llm_router, "version_configuracion", None),
     )
 
-    informe = informe_store.obtener(request.codreclamo)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    informe = informe_store.obtener(llave)
     if informe is None:
         registrar_objetivos(
             "SIN_INFORME", request.codreclamo, status=404,
@@ -89,10 +91,10 @@ async def generar_objetivos(
         objetivos = await run_in_threadpool(
             paso.generar, motivo, informe.clasificacion or "", informe.reclamo,
         )
-        informe_store.invalidar_decision(request.codreclamo, "regeneración de objetivos")
+        informe_store.invalidar_decision(llave, "regeneración de objetivos")
         informe.objetivos = objetivos
     else:
-        informe_store.invalidar_decision(request.codreclamo, "objetivos eliminados por falta de motivo")
+        informe_store.invalidar_decision(llave, "objetivos eliminados por falta de motivo")
         informe.objetivos = []
         registrar_objetivos(
             "SIN_LLAMADA_AL_MODELO", request.codreclamo,
@@ -171,7 +173,7 @@ async def fundamentar_normativa(request: InformeRequest, llm_router: LlmRouterSe
     Sin streaming: pensada para flujos automatizados."""
     resultado = await fundamentar_normativa_sync(request, llm_router)
 
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
     problemas = [
         ProblemaInforme(medio_id=b.medio_id, **{k: getattr(p, k) for k in ("tipo", "detalle", "seleccionado", "articulos", "accion", "responsable", "base_legal")})
         for b in informe.bloques for p in b.problemas
@@ -201,7 +203,7 @@ async def re_generar_conclusion(request: InformeRequest, llm_router: LlmRouterSe
     logger.info("=" * 60)
     logger.info("[API /investigacion/conclusion] codreclamo=%s", request.codreclamo)
 
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
     if not informe:
         raise HTTPException(
             status_code=404, detail=f"No hay informe en curso para {request.codreclamo}",
@@ -260,13 +262,14 @@ async def actualizar_resumen(medio: str, request: ActualizarResumenRequest) -> A
     informe re-renderizado para refrescar la sección de informe de atención.
     """
     medio_id = medio.replace("-", "_")
-    actualizado = informe_store.actualizar_resumen(request.codreclamo, medio_id, request.resumen)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    actualizado = informe_store.actualizar_resumen(llave, medio_id, request.resumen)
     if not actualizado:
         raise HTTPException(
             status_code=404,
             detail=f"No hay un bloque analizado para el medio '{medio}' en el reclamo {request.codreclamo}.",
         )
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave)
     return ActualizarResumenResponse(
         codreclamo=request.codreclamo,
         medio_id=medio_id,
@@ -282,13 +285,14 @@ async def actualizar_conclusion(request: ActualizarConclusionRequest) -> Actuali
     al LLM. Devuelve el informe re-renderizado para refrescar la sección de
     informe de atención con el nuevo texto.
     """
-    actualizado = informe_store.actualizar_conclusion(request.codreclamo, request.conclusion)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    actualizado = informe_store.actualizar_conclusion(llave, request.conclusion)
     if not actualizado:
         raise HTTPException(
             status_code=404,
             detail=f"No hay un informe en curso para el reclamo {request.codreclamo}.",
         )
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave)
     return ActualizarConclusionResponse(
         codreclamo=request.codreclamo,
         conclusion=request.conclusion,
@@ -302,13 +306,14 @@ async def actualizar_fundamentacion(request: ActualizarFundamentacionRequest) ->
     Edita a mano el párrafo de fundamentación normativa, sin re-seleccionar
     problemas ni invocar al LLM. Devuelve el informe re-renderizado.
     """
-    actualizado = informe_store.actualizar_fundamentacion(request.codreclamo, request.fundamentacion)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    actualizado = informe_store.actualizar_fundamentacion(llave, request.fundamentacion)
     if not actualizado:
         raise HTTPException(
             status_code=404,
             detail=f"No hay un informe en curso para el reclamo {request.codreclamo}.",
         )
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave)
     return ActualizarFundamentacionResponse(
         codreclamo=request.codreclamo,
         fundamentacion=request.fundamentacion,

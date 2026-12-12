@@ -88,6 +88,10 @@ class ProblemaSeleccion(BaseModel):
 
 class InformeRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     clasificacion: str | None = Field(default=None, description="Clasificación del reclamo (contexto para la fundamentación)")
     modelo: str | None = None
     # Selección MANUAL de problemas determinantes desde el front. Si viene, la
@@ -193,6 +197,10 @@ class BuscarReclamoRequest(BaseModel):
 
 class IniciarInvestigacionRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Si falta se toma del detalle (datos).",
+    )
     codcliente: str = Field(description="Código de cliente / suministro")
     datos: dict = Field(
         description=(
@@ -233,6 +241,7 @@ class InformeMetadata(BaseModel):
     fecha: str
     asunto: str
     reclamo: str
+    codsuc: str | None = None
     suministro: str
     destinatario: str | None = None
     datos_reclamo: ReclamoSchema | None = None
@@ -293,6 +302,10 @@ InformeResponse.model_rebuild()
 
 class ObjetivosRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     modelo: str | None = None
 
 
@@ -317,6 +330,10 @@ class MedioDisponible(BaseModel):
 # --- Edición manual de textos ya generados (sin invocar al LLM) ---
 class ActualizarResumenRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     resumen: str = Field(description="Nuevo texto del resumen (edición manual)")
 
 
@@ -329,6 +346,10 @@ class ActualizarResumenResponse(BaseModel):
 
 class ActualizarConclusionRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     conclusion: str = Field(description="Nuevo texto de la conclusión (edición manual)")
 
 
@@ -340,6 +361,10 @@ class ActualizarConclusionResponse(BaseModel):
 
 class ActualizarFundamentacionRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     fundamentacion: str = Field(description="Nuevo texto del párrafo de fundamentación normativa (edición manual)")
 
 
@@ -427,6 +452,10 @@ class SustentacionResponse(BaseModel):
 
 class ActualizarPropuestaRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     propuesta: str = Field(description="Nuevo texto de la propuesta de conciliación (edición manual)")
 
 
@@ -439,6 +468,10 @@ class ActualizarPropuestaResponse(BaseModel):
 # la empresa, que ya tiene su propio PATCH /conciliacion/propuesta arriba) ---
 class GuardarConciliacionRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     propuesta_empresa: str | None = Field(default=None, description="Propuesta de la EPS")
     propuesta_reclamante: str | None = Field(default=None, description="Postura del cliente")
     puntos_acuerdo: str | None = Field(default=None, description="Puntos de acuerdo")
@@ -448,6 +481,10 @@ class GuardarConciliacionRequest(BaseModel):
 
 class ActualizarConciliacionRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     propuesta_reclamante: str | None = Field(default=None, description="Postura/propuesta del cliente frente a la conciliación")
     puntos_acuerdo: str | None = Field(default=None, description="Puntos en los que llegaron a un acuerdo")
     puntos_desacuerdo: str | None = Field(default=None, description="Puntos en los que no llegaron a un acuerdo")
@@ -464,6 +501,10 @@ class ActualizarConciliacionResponse(BaseModel):
 
 class ActualizarResolucionTextoRequest(BaseModel):
     codreclamo: str = Field(description="Código del reclamo (clave del informe en el store)")
+    codsuc: str | None = Field(
+        default=None,
+        description="Sucursal del reclamo. Solo hace falta si está en atención en más de una sucursal.",
+    )
     resolucion: str = Field(description="Nuevo texto de la resolución (edición manual)")
 
 

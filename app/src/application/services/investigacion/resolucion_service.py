@@ -13,6 +13,7 @@ from app.src.infrastructure.api_rest.schemas.investigacion import (
 )
 from app.src.application.usecase.pasos.resolucion import PasoResolucion
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 
 logger = logging.getLogger("service.resolucion")
@@ -34,7 +35,7 @@ async def generar_resolucion_final(request: ResolucionRequest, llm_router: LlmRo
     logger.info("=" * 60)
     logger.info("[API /resolucion] codreclamo=%s", request.codreclamo)
 
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
     if informe is None:
         raise HTTPException(
             status_code=404,
@@ -95,7 +96,9 @@ async def generar_resolucion_final(request: ResolucionRequest, llm_router: LlmRo
 
 def actualizar_resolucion_texto(request: ActualizarResolucionTextoRequest) -> ActualizarResolucionTextoResponse:
     """Edita a mano el texto de la resolución, sin invocar al LLM."""
-    actualizado = informe_store.actualizar_resolucion(request.codreclamo, request.resolucion)
+    actualizado = informe_store.actualizar_resolucion(
+        llave_de_peticion(informe_store, request.codreclamo, request.codsuc), request.resolucion,
+    )
     if not actualizado:
         raise HTTPException(
             status_code=404,

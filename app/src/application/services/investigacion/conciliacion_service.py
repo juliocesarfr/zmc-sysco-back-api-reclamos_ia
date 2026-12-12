@@ -15,6 +15,7 @@ from app.src.infrastructure.api_rest.schemas.investigacion import (
 )
 from app.src.application.usecase.pasos.conciliacion import PasoConciliacion
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 from app.src.core.model.conciliacion import Conciliacion
 
@@ -32,7 +33,7 @@ async def generar_propuesta_conciliacion(request: ConciliacionRequest, llm_route
     logger.info("=" * 60)
     logger.info("[API /conciliacion/propuesta] codreclamo=%s", request.codreclamo)
 
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
     if informe is None:
         raise HTTPException(
             status_code=404,
@@ -79,7 +80,9 @@ async def generar_propuesta_conciliacion(request: ConciliacionRequest, llm_route
 
 def actualizar_propuesta_conciliacion(request: ActualizarPropuestaRequest) -> ActualizarPropuestaResponse:
     """Edita a mano el texto de la propuesta de conciliación, sin invocar al LLM."""
-    actualizado = informe_store.actualizar_propuesta(request.codreclamo, request.propuesta)
+    actualizado = informe_store.actualizar_propuesta(
+        llave_de_peticion(informe_store, request.codreclamo, request.codsuc), request.propuesta,
+    )
     if not actualizado:
         raise HTTPException(
             status_code=404,
@@ -94,7 +97,7 @@ def actualizar_conciliacion(request: ActualizarConciliacionRequest) -> Actualiza
     LLM. Solo pisa los campos que vengan en el request; el resto conserva su
     valor actual (el default de ``Conciliacion``, o lo editado antes)."""
     conciliacion = informe_store.actualizar_conciliacion(
-        request.codreclamo,
+        llave_de_peticion(informe_store, request.codreclamo, request.codsuc),
         propuesta_reclamante=request.propuesta_reclamante,
         puntos_acuerdo=request.puntos_acuerdo,
         puntos_desacuerdo=request.puntos_desacuerdo,
@@ -116,13 +119,14 @@ def actualizar_conciliacion(request: ActualizarConciliacionRequest) -> Actualiza
 
 def guardar_conciliacion(request: GuardarConciliacionRequest) -> ActualizarConciliacionResponse:
     """Guarda todos los campos de la conciliación en una sola petición."""
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
     # Primero guardamos la propuesta de la empresa
     if request.propuesta_empresa is not None:
-        informe_store.actualizar_propuesta(request.codreclamo, request.propuesta_empresa)
-    
+        informe_store.actualizar_propuesta(llave, request.propuesta_empresa)
+
     # Luego los demás datos
     conciliacion = informe_store.actualizar_conciliacion(
-        request.codreclamo,
+        llave,
         propuesta_reclamante=request.propuesta_reclamante,
         puntos_acuerdo=request.puntos_acuerdo,
         puntos_desacuerdo=request.puntos_desacuerdo,

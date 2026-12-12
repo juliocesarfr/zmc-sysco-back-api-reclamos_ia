@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.informe.hechos_caso import hechos_del_caso
 from app.src.application.services.informe.informe_store import InformeAtencionStore
 from app.src.application.services.pre_proces.constataciones import extraer_constataciones
@@ -437,10 +438,10 @@ class ConclusionConDictamenTest(unittest.TestCase):
             try:
                 store = InformeAtencionStore()
                 store.configurar_persistencia(repo)
-                informe = store.crear_metadata("252396", "24578", _caso_252396().datos_reclamo)
+                informe = store.crear_metadata(LlaveCaso("016", "001", "252396"), "24578", _caso_252396().datos_reclamo)
                 for bloque in _caso_252396().bloques:
-                    store.registrar_bloque("252396", bloque)
-                informe = store.obtener("252396")
+                    store.registrar_bloque(LlaveCaso("016", "001", "252396"), bloque)
+                informe = store.obtener(LlaveCaso("016", "001", "252396"))
 
                 respuesta = _respuesta_fundado()
                 respuesta["factores"][0]["hechos"].append("H-tl-03")
@@ -460,7 +461,7 @@ class ConclusionConDictamenTest(unittest.TestCase):
                 con.close()
                 recargado = InformeAtencionStore()
                 recargado.configurar_persistencia(repo)
-                self.assertEqual(recargado.obtener("252396").dictamen["veredicto"], "FUNDADO")
+                self.assertEqual(recargado.obtener(LlaveCaso("016", "001", "252396")).dictamen["veredicto"], "FUNDADO")
             finally:
                 repo.cerrar_conexion()
         tarjeta = next(b for b in informe.bloques if b.medio_id == "tarjeta_lectura")

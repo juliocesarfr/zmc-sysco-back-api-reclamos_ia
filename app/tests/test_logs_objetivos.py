@@ -14,6 +14,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.contexto.constructor import ContextBuilder, constructor_contexto
 from app.src.application.services.contexto.traza_objetivos import NOMBRE_LOGGER
 from app.src.core.model.informe_atencion import InformeAtencion
@@ -112,7 +113,10 @@ class LogsObjetivosTest(unittest.TestCase):
         app.dependency_overrides[rutas.requerir_sesion_emapa] = lambda: "sesion-prueba"
         app.dependency_overrides[rutas.usar_config_llm] = lambda: None
         app.dependency_overrides[rutas.get_llm_router] = lambda: router
-        store = SimpleNamespace(obtener=lambda cod: informe, invalidar_decision=lambda *args: None)
+        store = SimpleNamespace(
+            obtener=lambda llave: informe, invalidar_decision=lambda *args: None,
+            resolver_llave=lambda eps_codigo, codreclamo, codsuc=None: LlaveCaso(eps_codigo, codsuc or "001", codreclamo),
+        )
         return TestClient(app), patch.object(rutas, "informe_store", store)
 
     def informe(self, motivo):
@@ -136,7 +140,7 @@ class LogsObjetivosTest(unittest.TestCase):
         self.assertEqual(list(datos), ["SOLICITUD", "DATOS_DEL_CASO", "FUENTES_Y_CAPAS",
                                       "CONTEXTO_ENVIADO", "RESPUESTA_MODELO",
                                       "OBJETIVOS_INTERPRETADOS", "RESPUESTA_HTTP"])
-        self.assertEqual(datos["SOLICITUD"]["body"], {"codreclamo": "R-log", "modelo": "auto"})
+        self.assertEqual(datos["SOLICITUD"]["body"], {"codreclamo": "R-log", "codsuc": None, "modelo": "auto"})
         self.assertEqual(datos["DATOS_DEL_CASO"]["motivo"]["valor"], "Motivo guardado en el informe")
         self.assertEqual(datos["RESPUESTA_HTTP"]["body"], respuesta.json())
         self.assertEqual(datos["OBJETIVOS_INTERPRETADOS"]["objetivos"], respuesta.json()["objetivos"])

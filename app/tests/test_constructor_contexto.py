@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.contexto.constructor import ContextBuilder, constructor_contexto
 from app.src.application.services.contexto.especificaciones import ContextSpec
 from app.src.application.services.informe.informe_store import InformeAtencionStore
@@ -161,7 +162,7 @@ class PasoAnalisisMedioConContextoTest(unittest.TestCase):
 
     def test_ids_de_hechos_antes_del_modelo_y_se_conservan_al_registrar(self):
         store = InformeAtencionStore()
-        informe = store.crear_metadata("R-ids", "9", _informe("R-ids").datos_reclamo)
+        informe = store.crear_metadata(LlaveCaso("016", "001", "R-ids"), "9", _informe("R-ids").datos_reclamo)
         router = RouterCaptura("Resumen de la tarjeta.")
         problemas = [_problema("Consumo atípico en 09/2026")]
         constataciones = [_constatacion("Setiembre de 2026 se facturó por lectura")]
@@ -175,10 +176,10 @@ class PasoAnalisisMedioConContextoTest(unittest.TestCase):
         self.assertIn("[H-tl-02] Setiembre de 2026", usuario)
         self.assertIn("Consumo elevado en setiembre", usuario)   # datos del reclamo
 
-        store.registrar_bloque("R-ids", BloqueMedio(
+        store.registrar_bloque(LlaveCaso("016", "001", "R-ids"), BloqueMedio(
             "tarjeta_lectura", "Tarjeta de Lecturas", {}, resumen, problemas, constataciones,
         ))
-        self.assertEqual([h.id for h in store.obtener("R-ids").bloques[0].hechos],
+        self.assertEqual([h.id for h in store.obtener(LlaveCaso("016", "001", "R-ids")).bloques[0].hechos],
                          ["H-tl-01", "H-tl-02"])
 
     def test_todos_los_medios_resumen_con_su_skill(self):
@@ -250,9 +251,9 @@ class RegistroEnSqliteTest(unittest.TestCase):
             try:
                 store = InformeAtencionStore()
                 store.configurar_persistencia(repo)
-                store.crear_metadata("R-sql", "9", _informe("R-sql").datos_reclamo)
+                store.crear_metadata(LlaveCaso("016", "001", "R-sql"), "9", _informe("R-sql").datos_reclamo)
                 ctx = ContextBuilder(SkillFileRepository(DIRECTORIO_SKILLS), repo).construir(
-                    "resumen_medio", store.obtener("R-sql"), medio_id="tarjeta_lectura",
+                    "resumen_medio", store.obtener(LlaveCaso("016", "001", "R-sql")), medio_id="tarjeta_lectura",
                     medio_nombre="Tarjeta", datos={}, hechos=[],
                 )
                 ctx.ejecutar_texto(RouterCaptura("Hecho."), "openai/gpt-4o-mini")

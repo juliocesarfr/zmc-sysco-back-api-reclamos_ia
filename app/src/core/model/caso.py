@@ -2,7 +2,15 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
+
+
+class LlaveCaso(NamedTuple):
+    """Identifica una atención: el mismo codreclamo puede repetirse entre EPS o
+    entre sucursales de una EPS."""
+    eps_codigo: str
+    codsuc: str
+    codreclamo: str
 
 
 @dataclass(frozen=True)
@@ -13,6 +21,7 @@ class EncabezadoCasoFinalizado:
     creado_por: str | None
     estado: Literal["finalizado"]
     actualizado_en: datetime
+    codsuc: str = ""
 
 
 @dataclass(frozen=True)

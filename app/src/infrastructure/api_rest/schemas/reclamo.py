@@ -31,6 +31,7 @@ class FinalizarAtencionResponse(BaseModel):
 class ReclamoEnMemoria(BaseModel):
     """Metadatos mínimos de un reclamo con informe vivo en memoria del servidor."""
     codreclamo: str
+    codsuc: str | None = None
     codcliente: str | None = None
     sesion_id: str | None = None
     creado_por: str | None = None
@@ -46,6 +47,7 @@ class ReclamoFinalizado(BaseModel):
 
     caso_id: int
     codreclamo: str
+    codsuc: str | None = None
     suministro: str
     creado_por: str | None
     estado: Literal["finalizado"]

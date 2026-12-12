@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.src.application.services.administracion.estadisticas_service import EstadisticasAtencionesService
 from app.src.core.model.estadisticas import AgrupacionAtenciones
+from app.src.infrastructure.api_rest.eps import eps_actual
 from app.src.infrastructure.api_rest.estadisticas_deps import obtener_servicio_estadisticas
 from app.src.infrastructure.api_rest.permisos import SesionActual, requerir_admin_inferencia
 from app.src.infrastructure.api_rest.schemas.estadisticas import ResumenAtencionesResponse
@@ -26,11 +27,11 @@ def consultar_resumen(
     """Finalizadas por período y creador, más carga abierta actual por creador.
 
     Usa el mismo permiso administrativo que la página de Estadísticas actual.
-    Consulta la base persistida; no invoca inferencia ni modifica atenciones.
+    Solo cuenta los casos de la EPS de la petición. Consulta la base persistida; no invoca inferencia ni modifica atenciones.
     """
     response.headers["Cache-Control"] = "no-store"
     try:
-        return ResumenAtencionesResponse(**servicio.consultar(desde, hasta, agrupacion))
+        return ResumenAtencionesResponse(**servicio.consultar(desde, hasta, agrupacion, eps_actual().codigo))
     except ValueError as exc:
         raise HTTPException(
             status_code=422, detail=str(exc), headers={"Cache-Control": "no-store"},

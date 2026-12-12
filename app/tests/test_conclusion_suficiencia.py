@@ -5,6 +5,7 @@ from datetime import datetime
 
 from fastapi import HTTPException
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.informe.informe_store import informe_store
 from app.src.application.services.investigacion.conciliacion_service import (
     generar_propuesta_conciliacion,
@@ -181,7 +182,8 @@ class ConclusionSuficienciaTests(unittest.TestCase):
 
     def test_documentos_definitivos_bloqueados_sin_decision(self):
         codigo = "test-sin-decision"
-        informe = informe_store.crear_metadata(codigo, "s")
+        llave = LlaveCaso("016", "001", codigo)
+        informe = informe_store.crear_metadata(llave, "s")
         informe.estado_evaluacion = "requiere_evidencia"
         try:
             with self.assertRaises(HTTPException) as conc:
@@ -195,7 +197,7 @@ class ConclusionSuficienciaTests(unittest.TestCase):
                 ))
             self.assertEqual(409, res.exception.status_code)
         finally:
-            informe_store.eliminar(codigo)
+            informe_store.eliminar(llave)
 
 
 if __name__ == "__main__":

@@ -20,5 +20,7 @@ class PuertoRegistroLlamadas(Protocol):
         duracion_ms: int,
         error: str | None,
         proveedor: str | None = None,
+        eps_codigo: str | None = None,
+        codsuc: str | None = None,
     ) -> None:
         ...

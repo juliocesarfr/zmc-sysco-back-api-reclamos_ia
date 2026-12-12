@@ -8,7 +8,7 @@ from app.src.core.model.estadisticas import AgrupacionAtenciones, DatosAtencione
 class PuertoEstadisticasAtenciones(Protocol):
     def consultar_atenciones(
         self, desde_utc: str, hasta_utc_exclusivo: str,
-        agrupacion: AgrupacionAtenciones,
+        agrupacion: AgrupacionAtenciones, eps_codigo: str,
     ) -> DatosAtenciones:
-        """Finalizadas en el intervalo UTC y carga abierta actual por creador."""
+        """Finalizadas de la EPS en el intervalo UTC y su carga abierta actual por creador."""
         ...

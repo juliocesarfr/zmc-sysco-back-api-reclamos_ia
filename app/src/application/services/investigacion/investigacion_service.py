@@ -21,6 +21,7 @@ from app.src.application.usecase.pasos.analisis_medio import PasoAnalisisMedio
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.informe.artefactos import ORIGEN_SYSCO
 from app.src.application.services.informe.evidencias import evento_evidencias, periodos_reclamados
 from app.src.application.services.pre_proces.constataciones import constatar
@@ -82,7 +83,8 @@ async def analizar_medio_y_registrar(
     el ResumenMedio con los problemas detectados (aún sin fundamentar)."""
     t_inicio = time.perf_counter()
     # Usa el token de la petición o, si no vino, el guardado al buscar el reclamo.
-    await asegurar_token_emapa(request.codreclamo)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    await asegurar_token_emapa(llave)
     logger.info("=" * 60)
     logger.info(
         "[API /investigacion/%s] codsuc=%s | codcliente=%s | codreclamo=%s",
@@ -92,7 +94,7 @@ async def analizar_medio_y_registrar(
     # Fecha de recepción del reclamo: cada medio calcula su propia ventana
     # calendario a partir de (meses, fecha_ref) — ver ventana_utils.py; no hace
     # falta leer ni pasar la ventana de otro medio analizado antes.
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave)
     fecha_ref = informe.datos_reclamo.fecha_recepcion if informe and informe.datos_reclamo else None
     enfoque = enfoque_para_medio(informe, medio_id)
     codinspeccion = codigo_inspeccion_para_medio(informe, medio_id)
@@ -130,7 +132,7 @@ async def analizar_medio_y_registrar(
     )
 
     informe = informe_store.registrar_bloque(
-        codreclamo=request.codreclamo,
+        llave=llave,
         bloque=bloque,
         suministro=request.codcliente,
         clasificacion=request.clasificacion,
@@ -175,7 +177,8 @@ async def _analizar_un_medio_en_threadpool(
     Uso interno de ``analizar_medios_en_paralelo``: no se expone aparte."""
     t_inicio = time.perf_counter()
 
-    informe = informe_store.obtener(request.codreclamo)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    informe = informe_store.obtener(llave)
     fecha_ref = informe.datos_reclamo.fecha_recepcion if informe and informe.datos_reclamo else None
     enfoque = enfoque_para_medio(informe, medio_id)
     codinspeccion = codigo_inspeccion_para_medio(informe, medio_id)
@@ -229,7 +232,7 @@ async def _analizar_un_medio_en_threadpool(
     # ceder el control a otra corrutina en el medio: seguro contra carreras
     # aunque varios medios completen su threadpool casi al mismo tiempo.
     informe = informe_store.registrar_bloque(
-        codreclamo=request.codreclamo,
+        llave=llave,
         bloque=bloque,
         suministro=request.codcliente,
         clasificacion=request.clasificacion,
@@ -277,7 +280,7 @@ async def analizar_medios_en_paralelo(
 
     Devuelve (medios_analizados, medios_omitidos).
     """
-    await asegurar_token_emapa(request.codreclamo)
+    await asegurar_token_emapa(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
 
     resultados = await asyncio.gather(
         *(
@@ -323,13 +326,14 @@ def stream_analisis_medio(
     2. ``resumen``: interpretación del LLM en lenguaje natural .
     El bloque se registra en el informe recién cuando se tiene el resumen.
     """
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
 
     async def generador():
         t_inicio = time.perf_counter()
         # Usa el token de la petición o, si no vino, el guardado al buscar el
         # reclamo. Debe fijarse aquí, antes de las llamadas en threadpool, para
         # que el ContextVar se propague al hilo que consulta EMAPA.
-        await asegurar_token_emapa(request.codreclamo)
+        await asegurar_token_emapa(llave)
         logger.debug(
             "[API /investigacion/%s/stream] codsuc=%s | codcliente=%s | codreclamo=%s",
             medio_id, request.codsuc, request.codcliente, request.codreclamo,
@@ -337,7 +341,7 @@ def stream_analisis_medio(
         # Fecha de recepción del reclamo: cada medio calcula su propia ventana
         # calendario a partir de (meses, fecha_ref) — ver ventana_utils.py; ya no
         # depende de que otro medio la haya calculado antes.
-        informe = informe_store.obtener(request.codreclamo)
+        informe = informe_store.obtener(llave)
         fecha_ref = informe.datos_reclamo.fecha_recepcion if informe and informe.datos_reclamo else None
         enfoque = enfoque_para_medio(informe, medio_id)
         codinspeccion = codigo_inspeccion_para_medio(informe, medio_id)
@@ -398,7 +402,7 @@ def stream_analisis_medio(
                 constataciones=constataciones,
             )
             informe = informe_store.registrar_bloque(
-                codreclamo=request.codreclamo,
+                llave=llave,
                 bloque=bloque,
                 suministro=request.codcliente,
                 clasificacion=request.clasificacion,

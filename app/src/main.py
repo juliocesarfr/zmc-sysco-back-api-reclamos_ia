@@ -40,7 +40,7 @@ from app.src.infrastructure.api_rest.normativa_reconstruccion import router as n
 from app.src.infrastructure.api_rest.persistencia_middleware import PersistenciaCasosMiddleware
 from app.src.infrastructure.adapters.persistencia.sqlite_caso_repository import SqliteCasoRepository
 from app.src.infrastructure.config.cors import parametros_cors
-from app.src.infrastructure.config.registro_eps import validar_configuracion, obtener_registro
+from app.src.infrastructure.config.registro_eps import CODIGO_EPS_HEREDADA, obtener_registro, validar_configuracion
 from app.src.infrastructure.config.settings import settings
 from app.src.infrastructure.config.logging_config import configurar_logging
 from app.src.application.services.informe.informe_store import informe_store
@@ -124,7 +124,8 @@ async def lifespan(_app: FastAPI):
         )
         if settings.yumi_db_path.strip().lower() != "desactivado":
             ruta = settings.yumi_db_path.strip() or str(_RUTA_DB_POR_DEFECTO)
-            repo = SqliteCasoRepository(ruta)
+            eps_unica = obtener_registro().unica
+            repo = SqliteCasoRepository(ruta, eps_heredada=eps_unica.codigo if eps_unica else CODIGO_EPS_HEREDADA)
             recuperados = informe_store.configurar_persistencia(repo)
             _app.state.servicio_estadisticas = EstadisticasAtencionesService(repo)
             _app.state.servicio_casos = ConsultaCasosService(repo)

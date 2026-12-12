@@ -27,14 +27,14 @@ router = APIRouter(
 
 
 @router.get("/propuesta", response_model=ConciliacionResponse)
-async def generar_propuesta(codreclamo: str, modelo: str | None = None, llm_router: LlmRouterService = Depends(get_llm_router)) -> ConciliacionResponse:
+async def generar_propuesta(codreclamo: str, modelo: str | None = None, codsuc: str | None = None, llm_router: LlmRouterService = Depends(get_llm_router)) -> ConciliacionResponse:
     """
     Genera la propuesta de conciliación a partir de la CONCLUSIÓN del informe de
     atención, la propuesta de la empresa y la postura del reclamante. Guarda el
     resultado en el informe del store.
     """
     from app.src.infrastructure.api_rest.schemas.investigacion import ConciliacionRequest
-    req = ConciliacionRequest(codreclamo=codreclamo, modelo=modelo)
+    req = ConciliacionRequest(codreclamo=codreclamo, codsuc=codsuc, modelo=modelo)
     return await generar_propuesta_conciliacion(req, llm_router)
 
 

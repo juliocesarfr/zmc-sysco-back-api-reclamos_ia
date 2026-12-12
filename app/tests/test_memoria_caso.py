@@ -15,6 +15,7 @@ from app.src.application.services.informe.hechos import asignar_ids_bloque
 from app.src.application.services.informe.informe_store import (
     InformeAtencionStore, ReclamoEnAtencionError, informe_store,
 )
+from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.conciliacion import Conciliacion
 from app.src.core.model.informe_atencion import (
     BloqueMedio, InformeAtencion, MotivoEvaluacion, ObjetivoInvestigacion,
@@ -23,6 +24,10 @@ from app.src.core.model.informe_atencion import (
 from app.src.core.model.reclamo import Reclamo
 from app.src.infrastructure.adapters.persistencia.sqlite_caso_repository import SqliteCasoRepository
 from app.src.infrastructure.api_rest.persistencia_middleware import PersistenciaCasosMiddleware
+
+
+def llave(codreclamo: str, codsuc: str = "001", eps_codigo: str = "016") -> LlaveCaso:
+    return LlaveCaso(eps_codigo, codsuc, codreclamo)
 
 
 def _problema(detalle: str, tipo: str = "errorConsumo", **extra) -> ProblemaNormado:
@@ -37,8 +42,10 @@ def _bloque(medio_id: str, *problemas: ProblemaNormado, resumen: str = "Resumen"
     )
 
 
-def _informe_completo(codreclamo: str = "R-1") -> InformeAtencion:
+def _informe_completo(codreclamo: str = "R-1", codsuc: str = "001", eps_codigo: str = "016") -> InformeAtencion:
     informe = InformeAtencion(
+        eps_codigo=eps_codigo,
+        codsuc=codsuc,
         numero=f"{codreclamo}-2026-EMAPA-SM",
         fecha=datetime(2026, 11, 13, 10, 30),
         asunto="RESULTADOS",
@@ -230,10 +237,10 @@ class StorePersistenteTest(BaseSqlite):
         self.store.configurar_persistencia(self.repo)
 
     def test_edicion_del_analista_y_regeneracion(self):
-        informe = self.store.crear_metadata("R-2", "999", Reclamo(motivo_reclamo="m"))
+        informe = self.store.crear_metadata(llave("R-2"), "999", Reclamo(motivo_reclamo="m"))
         informe.conclusion = "Texto generado"
         self.store.persistir_cambios()
-        self.store.actualizar_conclusion("R-2", "Texto corregido por el analista")
+        self.store.actualizar_conclusion(llave("R-2"), "Texto corregido por el analista")
         informe.conclusion = "Texto regenerado"
         self.store.persistir_cambios()
 
@@ -244,26 +251,26 @@ class StorePersistenteTest(BaseSqlite):
         )
 
     def test_registrar_bloque_asigna_ids_y_persiste(self):
-        self.store.crear_metadata("R-3", "999")
-        self.store.registrar_bloque("R-3", _bloque("saldo_detalle", _problema("Mora")))
+        self.store.crear_metadata(llave("R-3"), "999")
+        self.store.registrar_bloque(llave("R-3"), _bloque("saldo_detalle", _problema("Mora")))
         self.assertEqual(self.consulta("SELECT id FROM hechos"), [("H-sd-01",)])
 
     def test_recupera_atenciones_y_respeta_el_bloqueo_de_sesion(self):
-        self.store.crear_metadata("R-4", "999", sesion_id="pestana-a")
+        self.store.crear_metadata(llave("R-4"), "999", sesion_id="pestana-a")
 
         reiniciado = InformeAtencionStore()
         self.assertEqual(reiniciado.configurar_persistencia(self.repo), 1)
         with self.assertRaises(ReclamoEnAtencionError):
-            reiniciado.crear_metadata("R-4", "999", sesion_id="pestana-b")
+            reiniciado.crear_metadata(llave("R-4"), "999", sesion_id="pestana-b")
 
     def test_finalizar_conserva_y_descartar_borra(self):
-        self.store.crear_metadata("R-5", "999")
-        self.store.eliminar("R-5")
+        self.store.crear_metadata(llave("R-5"), "999")
+        self.store.eliminar(llave("R-5"))
         self.assertEqual(self.consulta("SELECT estado FROM casos"), [("finalizado",)])
 
         # Una nueva atención del mismo reclamo es posible tras finalizar.
-        self.store.crear_metadata("R-5", "999")
-        self.store.eliminar("R-5", descartar=True)
+        self.store.crear_metadata(llave("R-5"), "999")
+        self.store.eliminar(llave("R-5"), descartar=True)
         self.assertEqual(self.consulta("SELECT estado FROM casos"), [("finalizado",)])
         self.assertEqual(InformeAtencionStore().configurar_persistencia(self.repo), 0)
 
@@ -279,22 +286,22 @@ class MiddlewarePersistenciaTest(BaseSqlite):
         @app.post("/mutar")
         def mutar():
             # Simula a un paso que modifica el informe sin pasar por el store.
-            informe_store.obtener("R-mw").conclusion = "Conclusión directa"
+            informe_store.obtener(llave("R-mw")).conclusion = "Conclusión directa"
             return {"ok": True}
 
         @app.post("/stream")
         def stream():
             def generador():
                 yield "a\n"
-                informe_store.obtener("R-mw").fundamentacion_normativa = "Durante el stream"
+                informe_store.obtener(llave("R-mw")).fundamentacion_normativa = "Durante el stream"
                 yield "b\n"
             return StreamingResponse(generador(), media_type="application/x-ndjson")
 
         self.client = TestClient(app)
-        informe_store.crear_metadata("R-mw", "999")
+        informe_store.crear_metadata(llave("R-mw"), "999")
 
     def tearDown(self):
-        informe_store.eliminar("R-mw", descartar=True)
+        informe_store.eliminar(llave("R-mw"), descartar=True)
         informe_store.configurar_persistencia(None)
         super().tearDown()
 

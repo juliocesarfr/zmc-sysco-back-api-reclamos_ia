@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.informe.informe_service import (
     rehidratar_informe_desde_sysco,
 )
@@ -195,8 +196,8 @@ En consecuencia, la facturación es correcta y se declara INFUNDADO."""
 class RecalculoMediosTests(unittest.IsolatedAsyncioTestCase):
     async def test_recalcula_datos_sin_generar_otro_resumen(self):
         codreclamo = "test-rehidratacion-medios"
-        informe_store.eliminar(codreclamo)
-        informe_store.crear_metadata(codreclamo, "2056")
+        informe_store.eliminar(LlaveCaso("016", "001", codreclamo))
+        informe_store.crear_metadata(LlaveCaso("016", "001", codreclamo), "2056")
 
         class AnalistaFalso:
             def __init__(self, *args, **kwargs):
@@ -237,22 +238,22 @@ class RecalculoMediosTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            informe = informe_store.obtener(codreclamo)
+            informe = informe_store.obtener(LlaveCaso("016", "001", codreclamo))
             self.assertEqual(["record_facturacion"], analizados)
             self.assertEqual([], omitidos)
             self.assertEqual("Resumen conservado del informe.", informe.bloques[0].resumen)
             self.assertEqual({"categoria": "DOMESTICO"}, informe.bloques[0].entidad)
             self.assertEqual([(2026, 7)], informe.ventana_meses)
         finally:
-            informe_store.eliminar(codreclamo)
+            informe_store.eliminar(LlaveCaso("016", "001", codreclamo))
 
 
 class ReaperturaModalTests(unittest.IsolatedAsyncioTestCase):
     async def test_informe_en_memoria_se_devuelve_sin_rehidratar(self):
         codreclamo = "test-reapertura-modal"
-        informe_store.eliminar(codreclamo)
+        informe_store.eliminar(LlaveCaso("016", "001", codreclamo))
         informe = informe_store.crear_metadata(
-            codreclamo,
+            LlaveCaso("016", "001", codreclamo),
             "2056",
             sesion_id="modal-1",
         )
@@ -312,7 +313,7 @@ class ReaperturaModalTests(unittest.IsolatedAsyncioTestCase):
                 tarjeta.datos,
             )
         finally:
-            informe_store.eliminar(codreclamo)
+            informe_store.eliminar(LlaveCaso("016", "001", codreclamo))
 
 
 if __name__ == "__main__":

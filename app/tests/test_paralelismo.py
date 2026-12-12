@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.application.services.informe.informe_store import (
     InformeAtencionStore, ORDEN_MEDIOS, ordenar_bloques,
 )
@@ -35,8 +36,8 @@ class OrdenDeBloquesTest(unittest.TestCase):
     def _registrar_en_orden(self, orden) -> list[tuple[str, str | None]]:
         store = InformeAtencionStore()
         for medio_id in orden:
-            store.registrar_bloque("R-1", _bloque(medio_id), suministro="S-1")
-        informe = store.obtener("R-1")
+            store.registrar_bloque(LlaveCaso("016", "001", "R-1"), _bloque(medio_id), suministro="S-1")
+        informe = store.obtener(LlaveCaso("016", "001", "R-1"))
         return [(b.medio_id, b.hechos[0].id) for b in informe.bloques]
 
     def test_el_orden_de_llegada_no_cambia_el_informe(self):
@@ -101,8 +102,11 @@ class FundamentacionEnParaleloTest(unittest.TestCase):
         informe = SimpleNamespace(reclamo="R-9", objetivos=[object()], bloques=[], hechos=hechos,
                                   clasificacion="A1", motivo="consumo alto",
                                   fundamentacion_normativa=None)
-        store = SimpleNamespace(obtener=lambda _c: informe, invalidar_decision=lambda *_a: None)
-        request = SimpleNamespace(codreclamo="R-9", seleccion=None, clasificacion=None, modelo=None)
+        store = SimpleNamespace(
+            obtener=lambda _c: informe, invalidar_decision=lambda *_a: None,
+            resolver_llave=lambda eps_codigo, codreclamo, codsuc=None: LlaveCaso(eps_codigo, codsuc or "001", codreclamo),
+        )
+        request = SimpleNamespace(codreclamo="R-9", codsuc=None, seleccion=None, clasificacion=None, modelo=None)
         with patch.object(fundamentacion_service, "informe_store", store), \
              patch.object(fundamentacion_service, "_crear_paso", lambda *_a: fake), \
              patch.object(fundamentacion_service, "_limpiar_seleccion", lambda _i: None), \

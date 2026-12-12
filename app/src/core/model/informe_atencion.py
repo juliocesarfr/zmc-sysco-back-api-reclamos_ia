@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.reclamo import Reclamo
 from app.src.core.model.conciliacion import Conciliacion
 
@@ -147,6 +148,9 @@ class InformeAtencion:
     # Usuario de EMAPA que inició la atención. Se usa solo para organizar la
     # cola en la interfaz; no constituye una regla de autorización.
     creado_por: str | None = None
+    # Con codreclamo forman la llave del caso (ver LlaveCaso).
+    eps_codigo: str = ""
+    codsuc: str = ""
     # --- memoria del caso (persistencia) ---
     # Último número de hecho usado por medio ({"tarjeta_lectura": 3}). Nunca
     # retrocede, para que un ID de hecho reemplazado no se reutilice.
@@ -155,6 +159,10 @@ class InformeAtencion:
     # (origen, firma del texto). El origen solo vale mientras el texto siga
     # siendo el mismo; si un paso lo regenera, vuelve a ser "generado".
     marcas_origen: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    @property
+    def llave(self) -> LlaveCaso:
+        return LlaveCaso(self.eps_codigo, self.codsuc, self.reclamo)
 
     @property
     def clasificacion(self) -> str | None:

@@ -27,6 +27,7 @@ from datetime import date, datetime, timedelta
 
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 from app.src.application.services.informe.evidencias import construir_serie, periodos_reclamados, MES_ABREV
+from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.informe_atencion import InformeAtencion
 
 logger = logging.getLogger("services.fotos_evidencia")
@@ -134,12 +135,17 @@ class FotosEvidenciaService:
         self.emapa_api = emapa_api
 
     @classmethod
-    def limpiar_cache(cls, codreclamo: str | None = None) -> None:
+    def limpiar_cache(cls, llave: LlaveCaso | None = None) -> None:
         with cls._lock:
-            if codreclamo is None:
+            if llave is None:
                 cls._cache.clear()
             else:
-                cls._cache.pop(codreclamo, None)
+                cls._cache.pop(cls._clave(llave), None)
+
+    @staticmethod
+    def _clave(llave: LlaveCaso, caso_id: int | None = None) -> str:
+        clave = ":".join(llave)
+        return clave if caso_id is None else f"{clave}:caso:{caso_id}"
 
     def rangos(self, informe: InformeAtencion, hoy: date | None = None) -> list[tuple[date, date]]:
         """Rangos de fechas a consultar: alrededor de la lectura de cada mes
@@ -163,7 +169,7 @@ class FotosEvidenciaService:
     def obtener(self, informe: InformeAtencion, codsuc: str, codcliente: str,
                 refrescar: bool = False, *, caso_id: int | None = None) -> dict:
         # Un histórico puede coexistir con otra atención del mismo reclamo.
-        clave = informe.reclamo if caso_id is None else f"{informe.reclamo}:caso:{caso_id}"
+        clave = self._clave(informe.llave, caso_id)
         with self._lock:
             en_cache = self._cache.get(clave)
         if en_cache and not refrescar and time.time() - en_cache[0] < TTL_SEGUNDOS:

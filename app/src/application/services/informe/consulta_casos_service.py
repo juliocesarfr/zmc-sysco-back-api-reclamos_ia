@@ -10,7 +10,7 @@ class ConsultaCasosService:
         self.repositorio = repositorio
 
     def listar_finalizados(
-        self, *, usuario: str | None = None, codigo: str | None = None,
+        self, *, eps_codigo: str, usuario: str | None = None, codigo: str | None = None,
         offset: int = 0, limite: int = 50,
     ) -> PaginaCasosFinalizados:
         if offset < 0:
@@ -22,9 +22,9 @@ class ConsultaCasosService:
         if any(len(valor) > 100 for valor in (usuario, codigo) if valor):
             raise ValueError("Los filtros no pueden superar 100 caracteres.")
         return self.repositorio.listar_finalizados(
-            usuario=usuario, codigo=codigo, offset=offset, limite=limite,
+            eps_codigo=eps_codigo, usuario=usuario, codigo=codigo, offset=offset, limite=limite,
         )
 
-    def recuperar_finalizado(self, caso_id: int, codreclamo: str) -> InformeAtencion | None:
+    def recuperar_finalizado(self, caso_id: int, codreclamo: str, eps_codigo: str) -> InformeAtencion | None:
         """Recupera el informe histórico exacto sin modificar su estado."""
-        return self.repositorio.recuperar_finalizado(caso_id, codreclamo)
+        return self.repositorio.recuperar_finalizado(caso_id, codreclamo, eps_codigo)

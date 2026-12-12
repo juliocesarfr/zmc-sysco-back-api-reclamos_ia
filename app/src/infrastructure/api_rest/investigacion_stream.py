@@ -18,7 +18,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -42,6 +42,7 @@ from app.src.application.usecase.pasos.conclusion import PasoConclusion
 from app.src.application.usecase.pasos.analisis_medio import PasoAnalisisMedio
 from app.src.application.services.informe.evidencias import evento_evidencias
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.informe.render import construir_texto_informe
 from app.src.core.model.informe_atencion import BloqueMedio
 
@@ -58,9 +59,14 @@ _DIRECTORIO_TECNICO_OPERACIONAL = Path(__file__).resolve().parents[4] / "volumes
 
 
 @router.get("/tecnico-operacional/{codreclamo}/archivo", tags=["interactivo"])
-async def descargar_informe_tecnico_operacional(codreclamo: str) -> FileResponse:
+async def descargar_informe_tecnico_operacional(
+    codreclamo: str,
+    codsuc: str | None = Query(None, description="Sucursal. Solo hace falta si el reclamo está en más de una."),
+) -> FileResponse:
     """Devuelve el PDF temporal asociado al reclamo activo."""
-    documento = informe_store.obtener_documento_tecnico_operacional(codreclamo)
+    documento = informe_store.obtener_documento_tecnico_operacional(
+        llave_de_peticion(informe_store, codreclamo, codsuc),
+    )
     ruta = Path(documento["ruta"]) if documento and documento.get("ruta") else None
     if ruta is None or not ruta.is_file():
         raise HTTPException(status_code=404, detail="No hay un informe técnico operacional cargado para este reclamo.")
@@ -92,18 +98,19 @@ async def tecnico_operacional_stream(
         raise HTTPException(status_code=400, detail="El archivo no contiene un PDF válido.")
     if len(contenido) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="El PDF no puede superar los 25 MB.")
-    if informe_store.obtener(codreclamo) is None:
+    llave = llave_de_peticion(informe_store, codreclamo, codsuc)
+    if informe_store.obtener(llave) is None:
         raise HTTPException(status_code=404, detail="No hay un informe en curso para este reclamo.")
 
-    anterior = informe_store.obtener_documento_tecnico_operacional(codreclamo)
+    anterior = informe_store.obtener_documento_tecnico_operacional(llave)
     if anterior and anterior.get("ruta"):
         shutil.rmtree(Path(anterior["ruta"]).parent, ignore_errors=True)
 
-    directorio = _DIRECTORIO_TECNICO_OPERACIONAL / codreclamo
+    directorio = _DIRECTORIO_TECNICO_OPERACIONAL / llave.eps_codigo / llave.codsuc / codreclamo
     directorio.mkdir(parents=True, exist_ok=True)
     ruta_pdf = directorio / f"{uuid.uuid4().hex}.pdf"
     ruta_pdf.write_bytes(contenido)
-    informe_store.guardar_documento_tecnico_operacional(codreclamo, {
+    informe_store.guardar_documento_tecnico_operacional(llave, {
         "ruta": str(ruta_pdf),
         "nombre_archivo": file.filename,
         "texto_extraido": "",
@@ -119,8 +126,8 @@ async def tecnico_operacional_stream(
                 analista.preprocesar,
                 medio_id, medio_nombre, codsuc, codcliente, meses, None, None, ruta_pdf,
             )
-            datos["url_vista_previa"] = f"/investigacion/tecnico-operacional/{codreclamo}/archivo"
-            informe_store.guardar_documento_tecnico_operacional(codreclamo, {
+            datos["url_vista_previa"] = f"/investigacion/tecnico-operacional/{codreclamo}/archivo?codsuc={codsuc}"
+            informe_store.guardar_documento_tecnico_operacional(llave, {
                 "ruta": str(ruta_pdf),
                 "nombre_archivo": file.filename,
                 "texto_extraido": datos["texto_extraido"],
@@ -142,7 +149,7 @@ async def tecnico_operacional_stream(
                 "tiempo": time.perf_counter() - t_inicio,
             }, ensure_ascii=False) + "\n"
 
-            informe = informe_store.obtener(codreclamo)
+            informe = informe_store.obtener(llave)
             # Si algún objetivo apunta al informe operacional, su pregunta
             # dirige el énfasis del resumen (como en los demás medios).
             resumen = await run_in_threadpool(
@@ -157,14 +164,14 @@ async def tecnico_operacional_stream(
                 problemas=problemas,
                 constataciones=constataciones,
             )
-            informe_store.registrar_bloque(codreclamo, bloque, suministro=codcliente, clasificacion=clasificacion)
+            informe_store.registrar_bloque(llave, bloque, suministro=codcliente, clasificacion=clasificacion)
             yield json.dumps({
                 "evento": "resumen",
                 "medio_id": medio_id,
                 "resumen": resumen,
                 "tiempo": time.perf_counter() - t_inicio,
             }, ensure_ascii=False) + "\n"
-            ev = evento_evidencias(informe_store.obtener(codreclamo), medio_id)
+            ev = evento_evidencias(informe_store.obtener(llave), medio_id)
             if ev:
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as exc:  # noqa: BLE001
@@ -239,12 +246,14 @@ async def generar_conclusion_stream(request: InformeRequest, llm_router: LlmRout
     Pensada para uso interactivo (el frontend muestra progreso en vivo).
     """
 
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+
     async def generador():
         t_inicio = time.perf_counter()
         logger.info("=" * 60)
         logger.info("[API /investigacion/conclusion/stream] codreclamo=%s", request.codreclamo)
 
-        informe = informe_store.obtener(request.codreclamo)
+        informe = informe_store.obtener(llave)
         if informe is None:
             yield json.dumps({
                 "evento": "error",

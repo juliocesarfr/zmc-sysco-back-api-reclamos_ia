@@ -5,7 +5,10 @@ from typing import NamedTuple
 
 from fastapi import Depends, Request, HTTPException
 
+from app.src.core.model.caso import LlaveCaso
 from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa, emapa_token_ctx
+from app.src.infrastructure.api_rest.eps import eps_actual
+from app.src.infrastructure.config.registro_eps import eps_ctx, obtener_registro
 from app.src.infrastructure.config.llm_context import set_llm_ctx
 from app.src.application.services.informe.informe_store import informe_store
 from app.src.application.services.llm.llm_router_service import LlmRouterService
@@ -239,19 +242,28 @@ async def requerir_token_emapa(request: Request) -> str:
     return token
 
 
-async def asegurar_token_emapa(codreclamo: str) -> None:
-    """Garantiza que haya token para las consultas a EMAPA de este reclamo.
+async def asegurar_token_emapa(llave: LlaveCaso) -> None:
+    """Garantiza que haya token para las consultas a EMAPA de este caso.
 
     Si la petición trajo token (ContextVar ya fijado por ``usar_token_emapa``),
-    se respeta. Si no, se recupera el token guardado al buscar el reclamo. Si
-    tampoco existe, las consultas usarán el token de ``.env``.
+    se respeta. Si no, se recupera el token guardado al buscar el reclamo, pero
+    solo si es de la misma EPS de la petición; se fija también esa EPS para que
+    el token viaje a su propio SYSCO. Si no hay, las consultas usarán el token
+    de ``.env`` (solo con una EPS).
     """
     if emapa_token_ctx.get():
         return
-    token = informe_store.obtener_token(codreclamo)
-    if token:
-        crear_adaptador_emapa().set_token(token)
-        logger.debug("[AUTH] Token recuperado del store para reclamo %s", codreclamo)
-    else:
-        logger.debug("[AUTH] Sin token guardado para reclamo %s; se usará .env", codreclamo)
-
+    guardado = informe_store.obtener_token(llave)
+    if guardado is None:
+        logger.debug("[AUTH] Sin token guardado para reclamo %s; se usará .env", llave.codreclamo)
+        return
+    if guardado.eps_codigo != eps_actual().codigo:
+        logger.warning("[AUTH] El token guardado del reclamo %s es de otra EPS; no se reutiliza", llave.codreclamo)
+        return
+    eps_guardada = obtener_registro().buscar_por_codigo(guardado.eps_codigo)
+    if eps_guardada is None:
+        logger.warning("[AUTH] La EPS %s del token guardado ya no está registrada", guardado.eps_codigo)
+        return
+    eps_ctx.set(eps_guardada)
+    crear_adaptador_emapa().set_token(guardado.token)
+    logger.debug("[AUTH] Token recuperado del store para reclamo %s", llave.codreclamo)

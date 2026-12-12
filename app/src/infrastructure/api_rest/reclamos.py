@@ -47,6 +47,8 @@ from app.src.infrastructure.api_rest.investigacion import (
     re_generar_conclusion,
     fundamentar_normativa,
 )
+from app.src.infrastructure.api_rest.eps import eps_actual
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.infrastructure.api_rest.deps import usar_token_emapa, requerir_token_emapa, usar_config_llm, get_llm_router
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 
@@ -125,6 +127,7 @@ def _metadata_informe(informe) -> InformeMetadata:
         fecha=informe.fecha.isoformat(),
         asunto=informe.asunto,
         reclamo=informe.reclamo,
+        codsuc=informe.codsuc or None,
         suministro=informe.suministro,
         destinatario=informe.destinatario,
         datos_reclamo=ReclamoSchema(**vars(informe.datos_reclamo)) if informe.datos_reclamo else None,
@@ -227,7 +230,7 @@ async def buscar_reclamo(
     # investigación). Mismo núcleo que usa POST /iniciar-investigacion.
     try:
         informe = crear_informe_desde_datos(
-            datos, codreclamo, codcliente, token, sesion_id, creado_por,
+            datos, codreclamo, codsuc, codcliente, token, sesion_id, creado_por,
         )
     except ReclamoEnAtencionError as e:
         logger.warning("[API /reclamo] %s", e)
@@ -238,15 +241,7 @@ async def buscar_reclamo(
         codreclamo=codreclamo,
         datos=datos,
         medios_probatorios=informe.medios_probatorios,
-        informe=InformeMetadata(
-            numero=informe.numero,
-            fecha=informe.fecha.isoformat(),
-            asunto=informe.asunto,
-            reclamo=informe.reclamo,
-            suministro=informe.suministro,
-            destinatario=informe.destinatario,
-            datos_reclamo=ReclamoSchema(**vars(informe.datos_reclamo)) if informe.datos_reclamo else None,
-        ),
+        informe=_metadata_informe(informe),
         tiempo=tiempo,
     )
 
@@ -263,10 +258,17 @@ async def iniciar_investigacion(
     logger.info("[API /iniciar-investigacion] codreclamo=%s | codcliente=%s", request.codreclamo, request.codcliente,)
 
 
-    ya_existia = informe_store.obtener(request.codreclamo) is not None
+    codsuc = request.codsuc or campo_reclamo(request.datos, "codsuc")
+    if not codsuc:
+        raise HTTPException(
+            status_code=422,
+            detail="Falta la sucursal del reclamo (codsuc) para iniciar la atención.",
+        )
+    llave = llave_de_peticion(informe_store, request.codreclamo, codsuc)
+    ya_existia = informe_store.obtener(llave) is not None
     try:
         informe = crear_informe_desde_datos(
-            request.datos, request.codreclamo, request.codcliente, token,
+            request.datos, request.codreclamo, codsuc, request.codcliente, token,
             request.sesion_id, request.creado_por,
         )
     except ReclamoEnAtencionError as e:
@@ -304,7 +306,7 @@ async def iniciar_investigacion(
             ]
             await analizar_medios_en_paralelo(
                 BuscarReclamoRequest(
-                    codsuc=campo_reclamo(request.datos, "codsuc"),
+                    codsuc=codsuc,
                     codreclamo=request.codreclamo,
                     codcliente=request.codcliente,
                     clasificacion=informe.clasificacion or "",
@@ -319,7 +321,7 @@ async def iniciar_investigacion(
         # validar o proveedor LLM caído), no se deja un informe fantasma en la
         # cola. Un informe que ya existía sí se conserva intacto.
         if not ya_existia:
-            informe_store.eliminar(request.codreclamo, descartar=True)
+            informe_store.eliminar(llave, descartar=True)
         raise
 
     tiempo = time.perf_counter() - t_inicio
@@ -371,7 +373,9 @@ async def generar_informe_atencion(
     clasificacion = informe.clasificacion or ""
 
     # --- 2. Objetivos de investigación --------------------------------------
-    await generar_objetivos(ObjetivosRequest(codreclamo=request.codreclamo, modelo=request.modelo), llm_router)
+    await generar_objetivos(
+        ObjetivosRequest(codreclamo=request.codreclamo, codsuc=request.codsuc, modelo=request.modelo), llm_router,
+    )
 
     # --- 3. Análisis de los medios probatorios (EN PARALELO) ---------------
     req_medio = BuscarReclamoRequest(
@@ -392,6 +396,7 @@ async def generar_informe_atencion(
     await fundamentar_normativa(
         InformeRequest(
             codreclamo=request.codreclamo,
+            codsuc=request.codsuc,
             clasificacion=clasificacion,
             modelo=request.modelo,
         ),
@@ -402,13 +407,14 @@ async def generar_informe_atencion(
     conclusion_resp = await re_generar_conclusion(
         InformeRequest(
             codreclamo=request.codreclamo,
+            codsuc=request.codsuc,
             clasificacion=clasificacion,
             modelo=request.modelo,
         ),
         llm_router
     )
 
-    informe = informe_store.obtener(request.codreclamo)
+    informe = informe_store.obtener(llave_de_peticion(informe_store, request.codreclamo, request.codsuc))
     tiempo = time.perf_counter() - t_inicio
     logger.info(
         "[API /reclamos/informe-atencion] COMPLETADO | analizados=%d | omitidos=%d | veredicto=%s | tiempo=%.2fs",
@@ -436,14 +442,14 @@ async def generar_informe_atencion(
 @router.get("/en-memoria", response_model=ReclamosEnMemoriaResponse)
 async def listar_reclamos_en_memoria() -> ReclamosEnMemoriaResponse:
     """
-    Lista los reclamos con un informe vivo en memoria del servidor (codreclamo +
-    codcliente + sesion_id). Es la fuente de verdad COMPARTIDA para reconstruir
+    Lista los reclamos de la EPS de la petición con un informe vivo en memoria del
+    servidor (codreclamo + codsuc + codcliente + sesion_id). Es la fuente de verdad COMPARTIDA para reconstruir
     la cola del frontend: como la memoria del servidor es única, cualquier
     navegador que abra la app ve los reclamos en curso, sin depender de su
     localStorage (que es por-navegador). Lectura pura, sin token ni efectos.
     """
     return ReclamosEnMemoriaResponse(
-        reclamos=[ReclamoEnMemoria(**m) for m in informe_store.listar_metadatos()]
+        reclamos=[ReclamoEnMemoria(**metadato) for metadato in informe_store.listar_metadatos(eps_actual().codigo)]
     )
 
 
@@ -471,7 +477,7 @@ def listar_reclamos_finalizados(
     response.headers["Cache-Control"] = "no-store"
     try:
         pagina = servicio.listar_finalizados(
-            usuario=usuario, codigo=codigo, offset=offset, limite=limite,
+            eps_codigo=eps_actual().codigo, usuario=usuario, codigo=codigo, offset=offset, limite=limite,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -538,7 +544,7 @@ async def abrir_atencion(
             )
         try:
             informe = crear_informe_desde_datos(
-                datos, codreclamo, codcliente, token, sesion_id, creado_por,
+                datos, codreclamo, codsuc, codcliente, token, sesion_id, creado_por,
             )
         except ReclamoEnAtencionError as e:
             raise HTTPException(status_code=409, detail=str(e))
@@ -611,15 +617,7 @@ def _informe_completo(
         estado_atencion="finalizado" if caso_id is not None else "en_atencion",
         solo_lectura=caso_id is not None,
         medios_probatorios=informe.medios_probatorios,
-        informe=InformeMetadata(
-            numero=informe.numero,
-            fecha=informe.fecha.isoformat(),
-            asunto=informe.asunto,
-            reclamo=informe.reclamo,
-            suministro=informe.suministro,
-            destinatario=informe.destinatario,
-            datos_reclamo=ReclamoSchema(**vars(informe.datos_reclamo)) if informe.datos_reclamo else None,
-        ),
+        informe=_metadata_informe(informe),
         objetivos=[ObjetivoInvestigacionSchema(**vars(o)) for o in informe.objetivos],
         resumenes=resumenes,
         ventana_meses=informe.ventana_meses,
@@ -662,14 +660,17 @@ async def obtener_sustentacion(
 
 
 @router.delete("/{codreclamo}", response_model=FinalizarAtencionResponse)
-async def finalizar_atencion(codreclamo: str) -> FinalizarAtencionResponse:
+async def finalizar_atencion(
+    codreclamo: str,
+    codsuc: str | None = Query(None, description="Sucursal. Solo hace falta si el reclamo está en más de una."),
+) -> FinalizarAtencionResponse:
     """
     Cierra la atención de un reclamo: elimina su informe y el token EMAPA
     asociado de la memoria del servidor. Se llama al terminar el flujo
     completo (tras guardar la resolución), para no acumular en memoria
     informes de reclamos ya resueltos indefinidamente.
     """
-    eliminado = informe_store.eliminar(codreclamo)
+    eliminado = informe_store.eliminar(llave_de_peticion(informe_store, codreclamo, codsuc))
     logger.info("[API DELETE /reclamos/%s] eliminado=%s", codreclamo, eliminado)
     return FinalizarAtencionResponse(codreclamo=codreclamo, eliminado=eliminado)
 

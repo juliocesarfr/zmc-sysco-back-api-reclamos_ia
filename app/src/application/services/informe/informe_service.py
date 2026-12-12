@@ -17,6 +17,7 @@ from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.infrastructure.adapters.http_client import EmapaSinDatosError
 from app.src.application.services.informe.informe_store import informe_store, ReclamoEnAtencionError
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.services.investigacion.reclamo_service import campo_reclamo, codigo_inspeccion
 from app.src.application.services.informe.medios_probatorios import obtener_medios_probatorios
 from app.src.application.services.informe.artefactos import ORIGEN_SYSCO, marcar_origen
@@ -324,6 +325,7 @@ def rehidratar_informe_desde_sysco(
 def crear_informe_desde_datos(
     datos: dict,
     codreclamo: str,
+    codsuc: str,
     codcliente: str,
     token: str,
     sesion_id: str | None,
@@ -337,6 +339,8 @@ def crear_informe_desde_datos(
     NO llama a EMAPA: el detalle ya viene dado (lo tiene el frontend desde la
     pantalla de detalle, o lo acaba de traer la búsqueda). Es el núcleo común de
     la búsqueda manual, el flujo automatizado y el arranque desde el frontend.
+
+    La llave del caso es (EPS de la petición, codsuc, codreclamo).
 
     Lanza `ReclamoEnAtencionError` (que los endpoints traducen a 409) si otra
     sesión ya está atendiendo el mismo reclamo."""
@@ -368,15 +372,16 @@ def crear_informe_desde_datos(
         fecha_max_resolucion=campo_reclamo(datos, "fechamaxresol") or None,
     )
 
+    llave = llave_de_peticion(informe_store, codreclamo, codsuc)
     informe = informe_store.crear_metadata(
-        codreclamo=codreclamo,
+        llave=llave,
         suministro=codcliente,
         datos_reclamo=datos_reclamo,
         sesion_id=sesion_id,
         creado_por=creado_por,
     )
     informe.medios_probatorios = obtener_medios_probatorios(codigo_tipo_reclamo)
-    informe_store.guardar_token(codreclamo, token)
+    informe_store.guardar_token(llave, token)
     return informe
 
 
@@ -406,7 +411,7 @@ async def buscar_y_crear_informe_o_lanzar(
 
     try:
         informe = crear_informe_desde_datos(
-            datos, codreclamo, codcliente, token, sesion_id, creado_por,
+            datos, codreclamo, codsuc, codcliente, token, sesion_id, creado_por,
         )
     except ReclamoEnAtencionError as e:
         raise HTTPException(status_code=409, detail=str(e))

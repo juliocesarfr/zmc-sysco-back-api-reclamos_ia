@@ -33,7 +33,7 @@ class EstadisticasAtencionesService:
 
     def consultar(
         self, desde: date | None, hasta: date | None,
-        agrupacion: AgrupacionAtenciones,
+        agrupacion: AgrupacionAtenciones, eps_codigo: str,
     ) -> dict:
         hoy = datetime.now(ZONA_LIMA).date()
         hasta = hasta or hoy
@@ -53,6 +53,7 @@ class EstadisticasAtencionesService:
         datos = self.repositorio.consultar_atenciones(
             desde_utc.replace(tzinfo=None).isoformat(sep=" ", timespec="seconds"),
             hasta_utc.replace(tzinfo=None).isoformat(sep=" ", timespec="seconds"), agrupacion,
+            eps_codigo,
         )
 
         por_periodo = {p.periodo: p for p in datos.serie_temporal}

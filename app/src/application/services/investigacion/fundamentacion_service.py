@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from app.src.application.services.llm.llm_router_service import LlmRouterService
 from app.src.application.services.informe.evidencias import evento_evidencias
 from app.src.application.services.informe.informe_store import informe_store
+from app.src.application.services.informe.llave import llave_de_peticion
 from app.src.application.usecase.pasos.fundamentacion import PasoFundamentacion, situacion_del_caso, premisa_no_cumplida
 from app.src.infrastructure.adapters.qdrant_adapter import QdrantAdapter
 from app.src.infrastructure.api_rest.schemas.investigacion import InformeRequest
@@ -203,6 +204,8 @@ def fundamentar_normativa_stream(
     (tarjetas con flag), `articulos` (por seleccionado, con `aplica`) y
     `fundamentacion` (el párrafo final, que se guarda en el informe)."""
 
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+
     async def generador():
         t_inicio = time.perf_counter()
         modo = "manual" if request.seleccion is not None else "auto"
@@ -212,7 +215,7 @@ def fundamentar_normativa_stream(
             request.codreclamo, modo,
         )
 
-        informe = informe_store.obtener(request.codreclamo)
+        informe = informe_store.obtener(llave)
         if informe is None:
             yield json.dumps({
                 "evento": "error",
@@ -230,7 +233,7 @@ def fundamentar_normativa_stream(
             return
 
         informe_store.invalidar_decision(
-            request.codreclamo, "regeneración de fundamentación normativa",
+            llave, "regeneración de fundamentación normativa",
         )
 
         clasificacion = request.clasificacion or informe.clasificacion or ""
@@ -333,7 +336,8 @@ async def fundamentar_normativa_sync(
     logger.info("=" * 60)
     logger.info("[API /investigacion/fundamentar-normativa] codreclamo=%s", request.codreclamo)
 
-    informe = informe_store.obtener(request.codreclamo)
+    llave = llave_de_peticion(informe_store, request.codreclamo, request.codsuc)
+    informe = informe_store.obtener(llave)
     if not informe:
         raise HTTPException(status_code=404, detail=f"No hay informe en curso para {request.codreclamo}")
     if not informe.objetivos:
@@ -343,7 +347,7 @@ async def fundamentar_normativa_sync(
         )
 
     informe_store.invalidar_decision(
-        request.codreclamo, "regeneración de fundamentación normativa",
+        llave, "regeneración de fundamentación normativa",
     )
 
     clasificacion = request.clasificacion or informe.clasificacion or ""
