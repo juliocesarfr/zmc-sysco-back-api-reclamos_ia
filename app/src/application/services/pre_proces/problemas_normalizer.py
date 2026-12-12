@@ -11,8 +11,7 @@ from app.src.core.model.record_facturacion import RecordFacturacion
 from app.src.core.model.corte_reapertura import CorteReapertura
 from app.src.core.model.inspeccion_externa import InspeccionExterna
 from app.src.core.model.inspeccion_interna import InspeccionInterna
-from app.src.core.model.indicadores.inspeccion_externa_indicadores import INDICADORES_INSPECCION_EXTERNA
-from app.src.core.model.indicadores.inspeccion_interna_indicadores import INDICADORES_INSPECCION_INTERNA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.core.model.informe_atencion import ProblemaNormado
 
 logger = logging.getLogger("services.problemas_normalizer")
@@ -173,7 +172,7 @@ def problemas_de_inspeccion_externa(inspeccion: InspeccionExterna) -> list[Probl
     traduce los códigos crudos de EMAPA a texto legible antes de armar la
     entidad, así que aquí se compara contra el texto "normal" (no contra el
     código "001"/"0"/etc., que ya no está presente en el campo)."""
-    ind = INDICADORES_INSPECCION_EXTERNA
+    ind = codigos_del_caso().indicadores_inspeccion_externa
     problemas: list[ProblemaNormado] = []
 
     if inspeccion.atipico and inspeccion.atipico != ind["atipico"]["0"]:
@@ -227,7 +226,7 @@ def problemas_de_inspeccion_interna(inspeccion: InspeccionInterna) -> list[Probl
 
     Mismo cuidado que en la inspección externa: se compara contra el texto ya
     traducido, no contra el código crudo."""
-    ind = INDICADORES_INSPECCION_INTERNA
+    ind = codigos_del_caso().indicadores_inspeccion_interna
     problemas: list[ProblemaNormado] = []
 
     if inspeccion.atipico and inspeccion.atipico != ind["atipico"]["0"]:

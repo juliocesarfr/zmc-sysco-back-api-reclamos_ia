@@ -1,4 +1,4 @@
-"""Sesión de EMAPA obligatoria para los endpoints con datos de reclamos.
+"""Sesión de la EPS obligatoria para los endpoints con datos de reclamos.
 
 El login lo hace el navegador directo contra SYSCO; el backend solo recibe el
 JWT resultante en ``Authorization``. Para que nadie pueda leer la memoria de
@@ -26,7 +26,7 @@ from fastapi import HTTPException, Request
 
 from app.src.infrastructure.adapters.emapa_http_adapter import crear_adaptador_emapa
 from app.src.infrastructure.api_rest.eps import resolver_eps
-from app.src.infrastructure.config.registro_eps import Eps
+from app.src.infrastructure.config.registro_eps import Eps, empresa_token_ctx, sin_tildes_ni_espacios
 from app.src.infrastructure.config.settings import settings
 
 logger = logging.getLogger("api.sesion")
@@ -38,8 +38,9 @@ _TTL_INVALIDO = 60         # s que se recuerda un rechazo (evita martillar SYSCO
 
 _cache: dict[str, tuple[bool, float]] = {}
 
-SESION_REQUERIDA = "Inicia sesión en EMAPA para continuar."
-SESION_VENCIDA = "Tu sesión de EMAPA venció. Vuelve a iniciar sesión para continuar."
+SESION_REQUERIDA = "Inicia sesión para continuar."
+SESION_VENCIDA = "Tu sesión venció. Vuelve a iniciar sesión para continuar."
+TOKEN_DE_OTRA_EMPRESA = "El token no corresponde a esta empresa."
 
 
 def _token_del_header(request: Request) -> str | None:
@@ -89,6 +90,12 @@ def identidad_del_token_verificado(token: str) -> tuple[str | None, str | None]:
     return codigo("codemp"), codigo("codusu")
 
 
+def empresa_del_token_verificado(token: str) -> str | None:
+    """Nombre de la empresa (claim ``empresa``) DESPUÉS de requerir_sesion_emapa."""
+    valor = (_payload_del_jwt(token) or {}).get("empresa")
+    return valor.strip() if isinstance(valor, str) and valor.strip() else None
+
+
 def clave_de_verificacion(eps: Eps, token: str) -> str:
     return f"{eps.codigo}:{hashlib.sha256(token.encode()).hexdigest()}"
 
@@ -100,12 +107,12 @@ async def _sysco_acepta(token: str, eps: Eps) -> bool:
             r = await cliente.get(url, headers={"Authorization": token, "Accept": "application/json"})
     except httpx.HTTPError as exc:
         logger.warning("[SESION] SYSCO no respondió al verificar el token: %s", exc)
-        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión con EMAPA. Intenta de nuevo.")
+        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión con el sistema de tu empresa. Intenta de nuevo.")
     if r.status_code in (401, 403):
         return False
     if r.status_code >= 500:
         logger.warning("[SESION] SYSCO respondió %s al verificar el token", r.status_code)
-        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión con EMAPA. Intenta de nuevo.")
+        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión con el sistema de tu empresa. Intenta de nuevo.")
     try:
         data = r.json()
     except ValueError:
@@ -142,6 +149,14 @@ async def requerir_sesion_emapa(request: Request) -> str:
         if not valido:
             logger.info("[SESION] Token rechazado por SYSCO (EPS %s)", eps.codigo)
             raise HTTPException(status_code=401, detail=SESION_VENCIDA)
+
+    empresa = empresa_del_token_verificado(token)
+    if eps.nombres_en_token:
+        aceptados = {sin_tildes_ni_espacios(nombre) for nombre in eps.nombres_en_token}
+        if sin_tildes_ni_espacios(empresa) not in aceptados:
+            logger.warning("[SESION] El claim empresa del token no corresponde a la EPS %s", eps.codigo)
+            raise HTTPException(status_code=403, detail=TOKEN_DE_OTRA_EMPRESA)
+    empresa_token_ctx.set(empresa)
 
     crear_adaptador_emapa().set_token(token)
     return token

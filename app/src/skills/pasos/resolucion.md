@@ -11,7 +11,7 @@ validado_por: pendiente
 
 ## Instrucciones
 
-En este paso redactas los CONSIDERANDOS de una RESOLUCIÓN de reclamo de EMAPA, según el Reglamento General de Reclamos de Usuarios de Servicios de Saneamiento y el Reglamento de Calidad SUNASS.
+En este paso redactas los CONSIDERANDOS de una RESOLUCIÓN de reclamo de [[EMPRESA]], según el Reglamento General de Reclamos de Usuarios de Servicios de Saneamiento y el Reglamento de Calidad SUNASS.
 
 IMPORTANTE: el veredicto YA fue determinado por el informe de atención y NO puedes cambiarlo. Tu única tarea es redactar los considerandos que lo fundamentan, con el mismo estilo formal de una resolución administrativa.
 

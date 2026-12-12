@@ -8,8 +8,9 @@ de una sola empresa funciona sin tocar nada.
 import json
 import logging
 import re
+import unicodedata
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -30,6 +31,18 @@ ORIGENES_HEREDADOS = (
 
 CODIGO_EPS_HEREDADA = "016"
 NOMBRE_EPS_HEREDADA = "EMAPA San Martín"
+SIGLA_INFORME_HEREDADA = "EMAPA-SM"
+CIUDAD_HEREDADA = "Tarapoto"
+CARGO_DESTINATARIO_HEREDADO = "Jefe de la Oficina de Atención al Cliente"
+
+REGLAMENTOS_POR_DEFECTO = (
+    "Reglamento General de Reclamos",
+    "Reglamento de Calidad",
+    "Reglamento de Facturación",
+)
+ASUNTO_CONCILIACION_POR_DEFECTO = "RESULTADOS DE LA EVALUACION DE RECLAMO PRESENTADO"
+NOMBRE_ASISTENTE_POR_DEFECTO = "Yumi"
+TIPOS_RECLAMO_POR_DEFECTO = ("001",)
 
 
 class ErrorRegistroEps(ValueError):
@@ -38,6 +51,16 @@ class ErrorRegistroEps(ValueError):
 
 class EpsNoResueltaError(RuntimeError):
     """Hay varias EPS y la operación no sabe a cuál pertenece."""
+
+
+@dataclass(frozen=True)
+class ModeloEps:
+    valor: str
+    etiqueta: str
+
+
+MODELOS_POR_DEFECTO = (ModeloEps("gpt-4o", "gpt-4o"), ModeloEps("gpt-4o-mini", "gpt-4o-mini"))
+MODELO_POR_DEFECTO = "gpt-4o"
 
 
 @dataclass(frozen=True)
@@ -52,6 +75,22 @@ class Eps:
     ciudad: str = ""
     destinatario: str = ""
     cargo_destinatario: str = ""
+    nombres_en_token: tuple[str, ...] = ()
+    asunto_conciliacion: str = ASUNTO_CONCILIACION_POR_DEFECTO
+    reglamentos: tuple[str, ...] = REGLAMENTOS_POR_DEFECTO
+    modelos: tuple[ModeloEps, ...] = MODELOS_POR_DEFECTO
+    modelo_por_defecto: str = MODELO_POR_DEFECTO
+    nombre_asistente: str = NOMBRE_ASISTENTE_POR_DEFECTO
+    tipos_reclamo_habilitados: tuple[str, ...] = TIPOS_RECLAMO_POR_DEFECTO
+    # Sobreescrituras de los códigos del ERP de esta EPS (ver codigos_eps.py).
+    codigos: dict = field(default_factory=dict)
+
+
+def sin_tildes_ni_espacios(texto: str | None) -> str:
+    """Forma comparable de un nombre: sin mayúsculas, tildes ni espacios."""
+    descompuesto = unicodedata.normalize("NFD", texto or "")
+    sin_marcas = "".join(letra for letra in descompuesto if unicodedata.category(letra) != "Mn")
+    return "".join(sin_marcas.split()).casefold()
 
 
 def hostname_de(valor: str | None) -> str | None:
@@ -135,6 +174,31 @@ def _lista_de_textos(valor, campo: str, codigo: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in valor if item.strip())
 
 
+def _modelos(valor, codigo: str) -> tuple[ModeloEps, ...]:
+    if valor is None:
+        return MODELOS_POR_DEFECTO
+    if not isinstance(valor, list):
+        raise ErrorRegistroEps(f"El campo modelos de la EPS {codigo} debe ser una lista.")
+    modelos = []
+    for elemento in valor:
+        if isinstance(elemento, str):
+            modelos.append(ModeloEps(elemento.strip(), elemento.strip()))
+        elif isinstance(elemento, dict) and isinstance(elemento.get("valor"), str) and elemento["valor"].strip():
+            etiqueta = elemento.get("etiqueta")
+            modelos.append(ModeloEps(elemento["valor"].strip(), etiqueta.strip() if isinstance(etiqueta, str) and etiqueta.strip() else elemento["valor"].strip()))
+        else:
+            raise ErrorRegistroEps(f"Cada modelo de la EPS {codigo} debe ser un texto o un objeto con 'valor'.")
+    return tuple(modelos)
+
+
+def _codigos(valor, codigo: str) -> dict:
+    if valor is None:
+        return {}
+    if not isinstance(valor, dict):
+        raise ErrorRegistroEps(f"El campo codigos de la EPS {codigo} debe ser un objeto.")
+    return valor
+
+
 def _eps_desde_dato(dato) -> Eps:
     if not isinstance(dato, dict):
         raise ErrorRegistroEps("Cada EPS del registro debe ser un objeto.")
@@ -153,6 +217,14 @@ def _eps_desde_dato(dato) -> Eps:
         ciudad=_texto(dato.get("ciudad"), "ciudad", codigo),
         destinatario=_texto(dato.get("destinatario"), "destinatario", codigo),
         cargo_destinatario=_texto(dato.get("cargo_destinatario"), "cargo_destinatario", codigo),
+        nombres_en_token=_lista_de_textos(dato.get("nombres_en_token"), "nombres_en_token", codigo),
+        asunto_conciliacion=_texto(dato.get("asunto_conciliacion"), "asunto_conciliacion", codigo) or ASUNTO_CONCILIACION_POR_DEFECTO,
+        reglamentos=_lista_de_textos(dato.get("reglamentos"), "reglamentos", codigo) or REGLAMENTOS_POR_DEFECTO,
+        modelos=_modelos(dato.get("modelos"), codigo),
+        modelo_por_defecto=_texto(dato.get("modelo_por_defecto"), "modelo_por_defecto", codigo) or MODELO_POR_DEFECTO,
+        nombre_asistente=_texto(dato.get("nombre_asistente"), "nombre_asistente", codigo) or NOMBRE_ASISTENTE_POR_DEFECTO,
+        tipos_reclamo_habilitados=_lista_de_textos(dato.get("tipos_reclamo_habilitados"), "tipos_reclamo_habilitados", codigo) or TIPOS_RECLAMO_POR_DEFECTO,
+        codigos=_codigos(dato.get("codigos"), codigo),
     )
 
 
@@ -181,6 +253,9 @@ def construir_registro_heredado() -> RegistroEps:
         dominios=(hostname,),
         sysco_api_base_url=url_base,
         origenes_cors=ORIGENES_HEREDADOS,
+        sigla_informe=SIGLA_INFORME_HEREDADA,
+        ciudad=CIUDAD_HEREDADA,
+        cargo_destinatario=CARGO_DESTINATARIO_HEREDADO,
     )])
 
 
@@ -208,6 +283,9 @@ def validar_configuracion() -> None:
     contra su SYSCO, cualquiera podría falsear el Origin y operar como otra.
     """
     registro = obtener_registro()
+    from app.src.application.services.codigos_eps import codigos_de
+    for eps in registro.entidades:
+        codigos_de(eps)
     if not settings.yumi_eps_config.strip():
         logger.warning("[EPS] Sin YUMI_EPS_CONFIG: se usa una sola EPS armada con las variables de entorno.")
     if registro.es_multiple and not settings.emapa_verificar_sesion:
@@ -220,3 +298,35 @@ def validar_configuracion() -> None:
 
 # EPS de la petición en curso.
 eps_ctx: ContextVar[Eps | None] = ContextVar("eps_ctx", default=None)
+
+
+# Nombre de la empresa que trae el token de SYSCO (claim "empresa") en la petición en curso.
+empresa_token_ctx: ContextVar[str | None] = ContextVar("empresa_token_ctx", default=None)
+
+
+def eps_del_caso(eps_codigo: str | None = None) -> Eps:
+    """EPS de un caso o de la petición, para código que puede correr fuera de una petición.
+
+    Con código de caso se busca ese; sin él, la de la petición y, si no hay,
+    la única configurada. Con varias EPS y sin pista no adivina: falla.
+    """
+    registro = obtener_registro()
+    if eps_codigo:
+        eps = registro.buscar_por_codigo(eps_codigo)
+        if eps is None:
+            raise EpsNoResueltaError(f"La EPS {eps_codigo} del caso no está en el registro.")
+        return eps
+    eps = eps_ctx.get()
+    if eps is not None:
+        return eps
+    if registro.unica is not None:
+        return registro.unica
+    raise EpsNoResueltaError("Hay varias EPS y no se sabe a cuál pertenece esta operación.")
+
+
+def razon_social_efectiva(eps: Eps) -> str:
+    """Razón social del registro; si está vacía, la que trae el token de la petición.
+
+    Fuera de una petición (sin token) se usa el nombre de la EPS para no dejar el texto sin empresa.
+    """
+    return eps.razon_social or (empresa_token_ctx.get() or "").strip() or eps.nombre

@@ -49,6 +49,8 @@ class _ConRegistro(unittest.TestCase):
 
 class AlmacenEnMemoriaTest(unittest.TestCase):
     def setUp(self):
+        registro_eps.reiniciar_registro(RegistroEps([EMAPA, OTRA]))
+        self.addCleanup(registro_eps.reiniciar_registro, None)
         self.almacen = InformeAtencionStore()
 
     def test_dos_eps_con_el_mismo_codreclamo_no_se_pisan(self):

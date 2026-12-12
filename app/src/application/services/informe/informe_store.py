@@ -37,6 +37,7 @@ from app.src.application.services.informe.hechos import asegurar_ids_hechos, asi
 from app.src.core.model.caso import LlaveCaso
 from app.src.core.model.informe_atencion import InformeAtencion, BloqueMedio
 from app.src.core.model.reclamo import Reclamo
+from app.src.infrastructure.config.registro_eps import eps_del_caso
 from app.src.application.services.informe.regimen_consumo import actualizar_regimen_consumo
 from app.src.core.model.conciliacion import Conciliacion
 
@@ -61,8 +62,8 @@ def ordenar_bloques(bloques: list[BloqueMedio]) -> list[BloqueMedio]:
     posicion = {m: i for i, m in enumerate(ORDEN_MEDIOS)}
     return sorted(bloques, key=lambda b: posicion.get(b.medio_id, len(ORDEN_MEDIOS)))
 
-DESTINATARIO_DEFAULT = "Jefe de la Oficina de Atención al Cliente"
-ASUNTO_DEFAULT = "RESULTADOS DE LA EVALUACIÓN DE RECLAMO PRESENTADO"
+
+ASUNTO_INFORME = "RESULTADOS DE LA EVALUACIÓN DE RECLAMO PRESENTADO"
 
 
 class ReclamoEnAtencionError(Exception):
@@ -163,15 +164,17 @@ class InformeAtencionStore:
         datos_reclamo: Reclamo | None = None,
         creado_por: str | None = None,
     ) -> InformeAtencion:
+        eps = eps_del_caso(llave.eps_codigo)
+        sufijo_sigla = f"-{eps.sigla_informe}" if eps.sigla_informe else ""
         return InformeAtencion(
-            numero=f"{llave.codreclamo}-{datetime.now():%Y}-EMAPA-SM",
+            numero=f"{llave.codreclamo}-{datetime.now():%Y}{sufijo_sigla}",
             fecha=datetime.now(),
-            asunto=ASUNTO_DEFAULT,
+            asunto=ASUNTO_INFORME,
             reclamo=llave.codreclamo,
             eps_codigo=llave.eps_codigo,
             codsuc=llave.codsuc,
             suministro=suministro,
-            destinatario=DESTINATARIO_DEFAULT,
+            destinatario=eps.cargo_destinatario or eps.destinatario,
             datos_reclamo=datos_reclamo,
             creado_por=creado_por,
         )

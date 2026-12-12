@@ -44,7 +44,7 @@ def _hecho(tipo, valor=None, periodo=None):
 
 
 def _informe(bloques):
-    return SimpleNamespace(bloques=bloques)
+    return SimpleNamespace(bloques=bloques, eps_codigo="")
 
 
 class TestSituacionYPremisas(unittest.TestCase):

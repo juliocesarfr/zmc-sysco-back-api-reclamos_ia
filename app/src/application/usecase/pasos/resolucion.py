@@ -3,6 +3,7 @@ import logging
 from app.src.application.services.contexto.constructor import constructor_contexto
 from app.src.application.services.llm.llm_router_service import LlmRouterService, MODELO_EXTERNO_DEFAULT
 from app.src.core.model.informe_atencion import InformeAtencion
+from app.src.infrastructure.config.registro_eps import eps_del_caso, razon_social_efectiva
 
 logger = logging.getLogger("paso.resolucion")
 
@@ -13,14 +14,19 @@ MESES_ES = (
 
 # Pie legal de atribuciones: es boilerplate normativo fijo, no lo redacta el
 # LLM (evita que invente o altere números de resolución).
-CIERRE_LEGAL = (
+PLANTILLA_CIERRE_LEGAL = (
     "QUE, CON LAS ATRIBUCIONES CONFERIDAS EN LA RESOLUCIÓN DE CONSEJO DIRECTIVO "
     "N.º 066-2006-SUNASS-CD Y RESOLUCIÓN DE CONSEJO DIRECTIVO N.º 088-2007-SUNASS-CD "
     "Y LA RESOLUCIÓN DE CONSEJO DIRECTIVO N.º 011-2007-SUNASS-CD, REGLAMENTO GENERAL "
     "DE RECLAMOS DE USUARIOS DE SERVICIOS DE SANEAMIENTO Y REGLAMENTO DE CALIDAD DE "
-    "LA PRESTACIÓN DE SERVICIOS DE SANEAMIENTO RESPECTIVAMENTE; EMAPA SAN MARTÍN "
-    "S.A. SE ENCUENTRA FACULTADA PARA RESOLVER."
+    "LA PRESTACIÓN DE SERVICIOS DE SANEAMIENTO RESPECTIVAMENTE; {razon_social} "
+    "SE ENCUENTRA FACULTADA PARA RESOLVER."
 )
+
+
+def cierre_legal(informe: InformeAtencion) -> str:
+    razon_social = razon_social_efectiva(eps_del_caso(informe.eps_codigo))
+    return PLANTILLA_CIERRE_LEGAL.format(razon_social=razon_social.upper())
 
 
 def _fecha_es(fecha) -> str:
@@ -69,7 +75,7 @@ class PasoResolucion:
         )
         considerandos = (response_text or "").strip()
 
-        contenido = f"{considerandos}\n{CIERRE_LEGAL}".strip()
+        contenido = f"{considerandos}\n{cierre_legal(informe)}".strip()
 
         t_llm = time.perf_counter() - t_llm_inicio
         t_duracion = time.perf_counter() - t_inicio

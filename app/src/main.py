@@ -32,6 +32,7 @@ from app.src.infrastructure.api_rest.resolucion import router as resolucion_rout
 from app.src.infrastructure.api_rest.reclamos import router as reclamos_router
 from app.src.infrastructure.api_rest.evidencias import router as evidencias_router
 from app.src.infrastructure.api_rest.estadisticas import router as estadisticas_router
+from app.src.infrastructure.api_rest.eps_configuracion import router as eps_configuracion_router
 from app.src.application.services.administracion.estadisticas_service import EstadisticasAtencionesService
 from app.src.infrastructure.api_rest.normativa_documentos import router as normativa_documentos_router
 from app.src.infrastructure.api_rest.normativa_articulos import router as normativa_articulos_router
@@ -165,8 +166,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Asistente Reclamos EMAPA",
-    description="API para análisis de reclamos de EMAPA",
+    title="Asistente de Reclamos",
+    description="API para análisis de reclamos de las EPS",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -187,6 +188,7 @@ app.include_router(resolucion_router)
 app.include_router(reclamos_router)
 app.include_router(evidencias_router)
 app.include_router(estadisticas_router)
+app.include_router(eps_configuracion_router)
 app.include_router(normativa_documentos_router)
 app.include_router(normativa_articulos_router)
 app.include_router(normativa_busqueda_router)

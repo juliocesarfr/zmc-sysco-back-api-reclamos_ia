@@ -31,6 +31,7 @@ from app.src.application.services.contexto.especificaciones import (
 )
 from app.src.core.model.informe_atencion import InformeAtencion, ProblemaNormado
 from app.src.core.model.skill import SECCION_INSTRUCCIONES, Skill
+from app.src.infrastructure.config.registro_eps import eps_ctx, eps_del_caso
 
 logger = logging.getLogger("contexto")
 
@@ -195,6 +196,21 @@ class Contexto:
                            exc_info=True)
 
 
+# Las skills no nombran a la empresa ni al asistente: llevan estos marcadores
+# (no llaves, que chocan con el JSON de los ejemplos) y se resuelven aquí con la
+# EPS del caso.
+MARCADOR_EMPRESA = "[[EMPRESA]]"
+MARCADOR_ASISTENTE = "[[ASISTENTE]]"
+CAPAS_CON_MARCADORES = ("rol_base", "skill")
+
+
+def resolver_marcadores_eps(texto: str, eps_codigo: str | None) -> str:
+    if MARCADOR_EMPRESA not in texto and MARCADOR_ASISTENTE not in texto:
+        return texto
+    eps = eps_del_caso(eps_codigo)
+    return texto.replace(MARCADOR_EMPRESA, eps.nombre).replace(MARCADOR_ASISTENTE, eps.nombre_asistente)
+
+
 class ContextBuilder:
 
     def __init__(
@@ -238,6 +254,8 @@ class ContextBuilder:
             if nombre not in spec.capas:
                 continue
             contenido = self._render(nombre, spec, informe, datos, skills_y_secciones, hechos)
+            if contenido and nombre in CAPAS_CON_MARCADORES:
+                contenido = resolver_marcadores_eps(contenido, informe.eps_codigo if informe else None)
             if contenido:
                 capas.append(Capa(nombre, contenido))
 
@@ -250,13 +268,21 @@ class ContextBuilder:
             presupuesto_tokens=spec.presupuesto_tokens,
             registro=self.registro,
             max_tokens_respuesta=spec.max_tokens_respuesta,
-            eps_codigo=(informe.eps_codigo or None) if informe else None,
+            eps_codigo=self._eps_codigo_de_llamada(informe),
             codsuc=(informe.codsuc or None) if informe else None,
         )
         self._ajustar_al_presupuesto(contexto, spec)
         if paso == "objetivos":
             self._registrar_fuentes_objetivos(contexto, spec, skills_y_secciones, datos)
         return contexto
+
+    @staticmethod
+    def _eps_codigo_de_llamada(informe: InformeAtencion | None) -> str | None:
+        """EPS con la que se registra la llamada: la del caso o, sin informe, la de la petición."""
+        if informe is not None and informe.eps_codigo:
+            return informe.eps_codigo
+        eps = eps_ctx.get()
+        return eps.codigo if eps else None
 
     @staticmethod
     def _registrar_fuentes_objetivos(contexto, spec, skills_y_secciones, datos) -> None:

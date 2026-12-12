@@ -78,7 +78,7 @@ async def obtener_fotos_evidencia(
         estado = exc.response.status_code if exc.response is not None else 502
         logger.warning("[API /evidencias/fotos] SYSCO respondió %s para el reclamo %s", estado, codreclamo)
         if estado in (401, 403):
-            raise HTTPException(status_code=401, detail="EMAPA rechazó el token al pedir las fotos. Vuelve a iniciar sesión.")
+            raise HTTPException(status_code=401, detail="El sistema de tu empresa rechazó el token al pedir las fotos. Vuelve a iniciar sesión.")
         raise HTTPException(status_code=502, detail=f"SYSCO respondió con error {estado} al pedir las fotos.")
     except httpx.RequestError as exc:
         logger.warning("[API /evidencias/fotos] Sin respuesta de SYSCO: %s", exc)

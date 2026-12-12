@@ -1,6 +1,6 @@
 """Construye el texto en lenguaje natural del informe de atención a partir de
 sus bloques (uno por medio probatorio), con la estructura del informe real de
-EMAPA: metadatos -> introducción -> hallazgos numerados -> conclusión.
+la EPS: metadatos -> introducción -> hallazgos numerados -> conclusión.
 """
 
 from app.src.core.model.informe_atencion import InformeAtencion, BloqueMedio

@@ -12,9 +12,41 @@ eps:
       - https://asistente-reclamos-emapa.vercel.app
       - https://asistente-reclamos-emapa-ng.vercel.app
     sysco_api_base_url: https://comercial.emapasanmartin.com:8889/sysco-comercial/backend
-    # Textos que se usarán en una fase posterior (informes); por ahora solo se cargan.
+
+    # Razón social para los textos legales. Si se deja vacía se usa la que trae el
+    # token de SYSCO (claim "empresa").
     razon_social: ""
-    sigla_informe: ""
-    ciudad: ""
-    destinatario: ""
-    cargo_destinatario: ""
+    # Defensa opcional: nombres aceptados del claim "empresa" del token (sin importar
+    # mayúsculas, tildes ni espacios). Si se declara y no coincide, la petición es 403.
+    nombres_en_token: []
+    sigla_informe: EMAPA-SM
+    ciudad: Tarapoto
+    destinatario: "Lic. JUAN ERICK PINEDO PINCHI"
+    cargo_destinatario: Jefe de la Oficina de Atención al Cliente
+    asunto_conciliacion: RESULTADOS DE LA EVALUACION DE RECLAMO PRESENTADO
+    reglamentos:
+      - Reglamento General de Reclamos
+      - Reglamento de Calidad
+      - Reglamento de Facturación
+    modelos:
+      - { valor: gpt-4o, etiqueta: gpt-4o }
+      - { valor: gpt-4o-mini, etiqueta: gpt-4o-mini }
+    modelo_por_defecto: gpt-4o
+    nombre_asistente: Yumi
+    tipos_reclamo_habilitados: ["001"]
+
+    # Sobreescritura opcional de los códigos del ERP; lo que no se declara conserva
+    # el valor de EMAPA. Las tablas de indicadores se mezclan código por código.
+    # codigos:
+    #   forma_facturacion: { "0": Lectura, "1": Asignado, "2": Promedio }
+    #   modalidad: { "0": DIF. LECTURAS, "1": ASIGNADO, "2": PROMEDIO }
+    #   tipo_asignado: "1"
+    #   metodologia_promedio: LAS 6 ULTIMAS LECTURAS VALIDAS DEL MES
+    #   categorias_matriz:
+    #     - { sigla: DOM, nombre: DOMÉSTICO, codigos: ["001", "101"] }
+    #   indicadores_tarjeta_lectura:
+    #     catetar: { "001": DOMESTICO }
+    #   indicadores_inspeccion_externa:
+    #     fugas: { "1": Se detectaron fugas de agua. }
+    #   indicadores_inspeccion_interna:
+    #     estadoabas: { "2": Sin Abastecimiento }

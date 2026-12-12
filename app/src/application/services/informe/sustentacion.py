@@ -1,13 +1,15 @@
 """Ensambla el Informe de Sustentación del Régimen de Facturación a partir de
 los datos ya analizados en memoria (tarjeta de lecturas + record de facturación
-+ datos del reclamo). Función pura, sin efectos secundarios ni llamadas a EMAPA
++ datos del reclamo). Función pura, sin efectos secundarios ni llamadas al ERP
 — el gemelo estructurado de `construir_texto_informe` del informe de atención.
 """
 
 import re
 import logging
 
+from app.src.application.services.codigos_eps import CodigosErp, codigos_del_caso
 from app.src.core.model.informe_atencion import InformeAtencion
+from app.src.infrastructure.config.registro_eps import eps_del_caso, razon_social_efectiva
 from app.src.core.model.sustentacion import (
     SustentacionData, ClientePredio, FacturacionEvaluada, ValoresCalculados,
     FichaMedidor, Conexion, LecturaHito, FilaHistorico, CategoriaUso,
@@ -15,27 +17,10 @@ from app.src.core.model.sustentacion import (
 
 logger = logging.getLogger("services.sustentacion")
 
-# --- Placeholders fijos: campos del PDF que EMAPA no expone en tarjeta/record.
+# --- Placeholders fijos: campos del PDF que el ERP no expone en tarjeta/record.
 # Se imprimen igual que en el documento oficial para conservar la estructura.
 PLACEHOLDER = "[Ninguno]"
 NO_HOMOLOGADO = "NO HOMOLOGADO"
-SOLICITANTE = "EPS EMAPA SAN MARTIN S.A."
-METODOLOGIA_PROMEDIO = "LAS 6 ULTIMAS LECTURAS VALIDAS DEL MES"
-
-# tipopromedio (código EMAPA) -> texto de MODALIDAD DE FACTURACIÓN del informe.
-MODALIDAD = {"0": "DIF. LECTURAS", "1": "ASIGNADO", "2": "PROMEDIO"}
-TIPO_ASIGNADO = "1"
-
-# Matriz CATEGORÍA / UNIDADES DE USO: las 6 columnas fijas del encabezado del
-# PDF y los códigos catetar de EMAPA que caen en cada una.
-CATEGORIAS_MATRIZ = [
-    ("DOM", "DOMÉSTICO", {"001", "101"}),
-    ("DOM 2", "DOMÉSTICO 2", {"002"}),
-    ("COM", "COMERCIAL", {"015"}),
-    ("IND", "INDUSTRIAL", {"022"}),
-    ("EST", "ESTATAL", {"024"}),
-    ("SOC", "SOCIAL", {"026", "027"}),
-]
 
 MESES_NUM = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -111,16 +96,18 @@ def _fila_mes(registros: list[dict], ref: tuple[int, int] | None) -> dict | None
     return registros[-1] if registros else None
 
 
-def _matriz_categorias(codigo_catetar: str | None) -> list[CategoriaUso]:
+def _matriz_categorias(codigo_catetar: str | None, codigos: CodigosErp) -> list[CategoriaUso]:
     """Construye las 6 columnas de la matriz, marcando la del suministro."""
     cod = str(codigo_catetar).strip() if codigo_catetar is not None else None
     return [
-        CategoriaUso(codigo=col, nombre=nombre, es_cliente=(cod in codigos))
-        for col, nombre, codigos in CATEGORIAS_MATRIZ
+        CategoriaUso(codigo=col, nombre=nombre, es_cliente=(cod in codigos_columna))
+        for col, nombre, codigos_columna in codigos.categorias_matriz
     ]
 
 
 def construir_sustentacion(informe: InformeAtencion) -> SustentacionData:
+    eps = eps_del_caso(informe.eps_codigo)
+    codigos = codigos_del_caso(informe.eps_codigo)
     tarjeta = _entidad(informe, "tarjeta_lectura")
     record = _entidad(informe, "record_facturacion")
     reclamo = informe.datos_reclamo
@@ -160,14 +147,14 @@ def construir_sustentacion(informe: InformeAtencion) -> SustentacionData:
     # --- Record: fila del mes reclamado (modalidad, volumen, consumo asignado) ---
     fac = _fila_mes(facturas, ref) or {}
     tipoprom = str(fac.get("tipopromedio")).strip() if fac.get("tipopromedio") is not None else None
-    modalidad = MODALIDAD.get(tipoprom)
-    consumo_asignado = _num(fac.get("consumo")) if tipoprom == TIPO_ASIGNADO else 0.0
+    modalidad = codigos.modalidad.get(tipoprom)
+    consumo_asignado = _num(fac.get("consumo")) if tipoprom == codigos.tipo_asignado else 0.0
 
     # --- Histórico de consumos (más reciente primero, como el PDF) ---
     historico = [
         FilaHistorico(
             mes_anio=_mes_abrev(_int(f.get("anio")), _int(f.get("mes"))),
-            modalidad=MODALIDAD.get(str(f.get("tipopromedio")).strip()) if f.get("tipopromedio") is not None else None,
+            modalidad=codigos.modalidad.get(str(f.get("tipopromedio")).strip()) if f.get("tipopromedio") is not None else None,
             volumen=_volumen(f),
             marca=_marca_reclamo(f),
         )
@@ -181,7 +168,7 @@ def construir_sustentacion(informe: InformeAtencion) -> SustentacionData:
             dni=reclamo.dni if reclamo else None,
             direccion=tarjeta.get("direccion"),
             mes_facturacion=reclamo.meses_reclamados if reclamo else None,
-            categorias=_matriz_categorias(tarjeta.get("categoria")),
+            categorias=_matriz_categorias(tarjeta.get("categoria"), codigos),
         ),
         facturacion=FacturacionEvaluada(
             modalidad=modalidad,
@@ -193,7 +180,7 @@ def construir_sustentacion(informe: InformeAtencion) -> SustentacionData:
             dif_lecturas=dif_lecturas,
             promedio_historico=_num(lect.get("lecturapromedio")),
             consumo_asignado=consumo_asignado,
-            meses_promedio=METODOLOGIA_PROMEDIO,
+            meses_promedio=codigos.metodologia_promedio,
             observacion_consumo=lect.get("desestadolectura"),
         ),
         historico=historico,
@@ -201,14 +188,14 @@ def construir_sustentacion(informe: InformeAtencion) -> SustentacionData:
             nro_serie=tarjeta.get("nro_medidor"),
             estado=lect.get("desestadomed"),
             marca=tarjeta.get("marca_medidor"),
-            modelo=PLACEHOLDER,                 # EMAPA no expone el modelo real
+            modelo=PLACEHOLDER,                 # el ERP no expone el modelo real
             diametro=tarjeta.get("diametro"),
             modelo_homologacion=NO_HOMOLOGADO,
             nro_certificado=PLACEHOLDER,
             fecha_instalacion=tarjeta.get("fecha_instalacion_medidor"),
             fecha_verificacion=tarjeta.get("fecha_verificacion") or PLACEHOLDER,
             tipo_verificacion=tarjeta.get("tipo_verificacion") or PLACEHOLDER,
-            solicitante=SOLICITANTE,
+            solicitante=razon_social_efectiva(eps),
             uvm=PLACEHOLDER,
         ),
         conexion=Conexion(

@@ -584,7 +584,7 @@ class SqliteCasoRepository:
     ) -> None:
         """Guarda qué contexto recibió el modelo y qué respondió. Se asocia a la
         atención abierta del reclamo; si no hay una (p.ej. el caso aún no se
-        guardó) o sin EPS y sucursal el reclamo es ambiguo, la llamada se
+        guardó), sin EPS o si el reclamo es ambiguo sin sucursal, la llamada se
         registra sin caso."""
         with self._tx() as cur:
             caso = self._caso_abierto_de_llamada(cur, codreclamo, eps_codigo, codsuc)
@@ -598,12 +598,10 @@ class SqliteCasoRepository:
 
     @staticmethod
     def _caso_abierto_de_llamada(cur, codreclamo, eps_codigo, codsuc):
-        if not codreclamo:
+        if not codreclamo or not eps_codigo:
             return None
-        condiciones, parametros = ["codreclamo = ?", "estado = ?"], [codreclamo, ESTADO_ABIERTO]
-        if eps_codigo:
-            condiciones.append("eps_codigo = ?")
-            parametros.append(eps_codigo)
+        condiciones = ["codreclamo = ?", "estado = ?", "eps_codigo = ?"]
+        parametros = [codreclamo, ESTADO_ABIERTO, eps_codigo]
         if codsuc:
             condiciones.append("codsuc = ?")
             parametros.append(codsuc)

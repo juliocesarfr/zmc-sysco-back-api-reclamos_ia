@@ -12,7 +12,7 @@ validado_por: pendiente
 ## Qué es
 
 Histórico mensual de lecturas del medidor: lectura anterior y última, consumo
-del mes, promedio histórico, estado de la lectura (código de EMAPA), estado del
+del mes, promedio histórico, estado de la lectura (código del sistema de [[EMPRESA]]), estado del
 servicio y del medidor, número de medidor y observaciones del lector. Es parte
 del histórico de lecturas que la empresa debe presentar en todo reclamo por
 consumo medido (RGR, Anexo 3, B.1.1).
@@ -38,7 +38,7 @@ consumo medido (RGR, Anexo 3, B.1.1).
   - cambios de medidor coincidentes con un consumo atípico
     (`errorReinstalacion`).
 - El estado de lectura "CONSUMO ATIPICO" es la marca que el propio sistema de
-  EMAPA asigna al mes. Repórtala tal cual; no la recalcules.
+  [[EMPRESA]] asigna al mes. Repórtala tal cual; no la recalcules.
 - Menciona solo lo que sí aparece. No enumeres lo que no ocurrió ("no se
   registraron consumos atípicos, descensos ni cambios de medidor"), salvo que
   sea justo lo que pregunta la investigación.

@@ -3,8 +3,8 @@ listos para graficar (consumo mensual, indicadores, lecturas, inspecciones,
 línea de tiempo y verificaciones determinantes).
 
 Función pura, igual que `construir_sustentacion`: lee lo que ya está analizado
-en memoria (bloques de los medios + datos del reclamo + objetivos). No llama a
-EMAPA ni al LLM, no altera el informe y no decide nada: el veredicto lo sigue
+en memoria (bloques de los medios + datos del reclamo + objetivos). No llama
+al ERP ni al LLM, no altera el informe y no decide nada: el veredicto lo sigue
 fijando la puerta lógica de la conclusión. Si un medio aún no se analizó, su
 parte sale vacía y `disponible` lo indica.
 """
@@ -16,8 +16,7 @@ from dataclasses import asdict
 from datetime import date
 
 from app.src.core.model.informe_atencion import InformeAtencion, ProblemaNormado
-from app.src.core.model.indicadores.inspeccion_externa_indicadores import INDICADORES_INSPECCION_EXTERNA
-from app.src.core.model.indicadores.inspeccion_interna_indicadores import INDICADORES_INSPECCION_INTERNA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.application.services.pre_proces.pre_targeta_lecturas_service import FACTOR_ELEVADO, FACTOR_NORMAL
 
 logger = logging.getLogger("informe.evidencias")
@@ -30,19 +29,7 @@ MESES_NUM = {
 MES_ABREV = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Set", "Oct", "Nov", "Dic"]
 MES_NOMBRE = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
               "setiembre", "octubre", "noviembre", "diciembre"]
-FORMA_FACTURACION = {"0": "Lectura", "1": "Asignado", "2": "Promedio"}
 MESES_BASE = 6   # meses previos al reclamado que forman el promedio de comparación
-
-# Textos (ya traducidos por el preprocesamiento) que significan un hallazgo
-# desfavorable en la inspección externa. El resto se considera conforme.
-_EXT = INDICADORES_INSPECCION_EXTERNA
-ALERTAS_EXTERNA = {
-    _EXT["fugas"]["1"], _EXT["funcionamed"]["0"], _EXT["estadocaja"]["002"],
-    _EXT["estconexion"]["002"], _EXT["atipico"]["1"],
-    _EXT["tipofugas"]["002"], _EXT["tipofugas"]["003"], _EXT["tipofugas"]["004"],
-}
-ALERTAS_INTERNA = {INDICADORES_INSPECCION_INTERNA["atipico"]["1"],
-                   INDICADORES_INSPECCION_INTERNA["estadoabas"]["2"]}
 
 PUNTOS_AGUA = [("inodoro", "Inodoros"), ("lavado", "Lavatorios"), ("ducha", "Duchas"),
                ("urinario", "Urinarios"), ("bidet", "Bidés"), ("grifo", "Grifos"),
@@ -123,6 +110,7 @@ def construir_serie(informe: InformeAtencion) -> list[dict]:
             "nromed": str(r.get("nromed") or "").strip() or None,
         })
 
+    forma_facturacion = codigos_del_caso(informe.eps_codigo).forma_facturacion
     for r in _entidad(informe, "record_facturacion").get("registros") or []:
         anio, mes = _int(r.get("anio")), _int(r.get("mes"))
         if not anio or not mes:
@@ -130,7 +118,7 @@ def construir_serie(informe: InformeAtencion) -> list[dict]:
         f = filas.setdefault((anio, mes), {})
         f["consumo_facturado"] = _num(r.get("consumofac"))
         f["importe"] = _num(r.get("impmestotal"))
-        f["forma_facturacion"] = FORMA_FACTURACION.get(str(r.get("tipopromedio")), r.get("tipopromedio_texto"))
+        f["forma_facturacion"] = forma_facturacion.get(str(r.get("tipopromedio")), r.get("tipopromedio_texto"))
         if f.get("consumo_medido") is None:
             f["consumo_medido"] = _num(r.get("consumo"))
         rebaja = _num(r.get("c_impmesrebaja"))
@@ -230,15 +218,16 @@ def _punto(punto: str, valor, alertas: set[str]) -> dict | None:
 
 def construir_inspeccion_externa(informe: InformeAtencion) -> dict | None:
     e = _entidad(informe, "inspeccion_externa")
+    alertas = codigos_del_caso(informe.eps_codigo).alertas_externa
     if not e or not any(e.get(k) for k in ("nroinspeccion", "funcionamed", "fugas", "estadocaja")):
         return None
     puntos = [p for p in (
-        _punto("Funcionamiento del medidor", e.get("funcionamed"), ALERTAS_EXTERNA),
-        _punto("Fugas de agua", e.get("fugas"), ALERTAS_EXTERNA),
-        _punto("Tipo de fuga", e.get("tipofugas") if e.get("tipofugas") not in ("[No especificado]",) else None, ALERTAS_EXTERNA),
-        _punto("Caja del medidor", e.get("estadocaja"), ALERTAS_EXTERNA),
-        _punto("Conexión", e.get("estconexion"), ALERTAS_EXTERNA),
-        _punto("Condiciones atípicas", e.get("atipico"), ALERTAS_EXTERNA),
+        _punto("Funcionamiento del medidor", e.get("funcionamed"), alertas),
+        _punto("Fugas de agua", e.get("fugas"), alertas),
+        _punto("Tipo de fuga", e.get("tipofugas") if e.get("tipofugas") not in ("[No especificado]",) else None, alertas),
+        _punto("Caja del medidor", e.get("estadocaja"), alertas),
+        _punto("Conexión", e.get("estconexion"), alertas),
+        _punto("Condiciones atípicas", e.get("atipico"), alertas),
     ) if p]
     obs = [str(e[k]).strip() for k in ("observacionmed", "observacionsum") if e.get(k) and str(e[k]).strip()]
     return {
@@ -252,6 +241,7 @@ def construir_inspeccion_externa(informe: InformeAtencion) -> dict | None:
 
 def construir_inspeccion_interna(informe: InformeAtencion) -> dict | None:
     e = _entidad(informe, "inspeccion_interna")
+    alertas = codigos_del_caso(informe.eps_codigo).alertas_interna
     if not e or not any(e.get(k) for k in ("nroinspeccion", "estadoabas", "atipico", "puntos_agua")):
         return None
     totales = {}
@@ -261,8 +251,8 @@ def construir_inspeccion_interna(informe: InformeAtencion) -> dict | None:
     puntos_agua = [{"tipo": nombre, "cantidad": int(totales[clave])}
                    for clave, nombre in PUNTOS_AGUA if totales.get(clave)]
     puntos = [p for p in (
-        _punto("Abastecimiento", e.get("estadoabas"), ALERTAS_INTERNA),
-        _punto("Consumo atípico en la inspección", e.get("atipico"), ALERTAS_INTERNA),
+        _punto("Abastecimiento", e.get("estadoabas"), alertas),
+        _punto("Consumo atípico en la inspección", e.get("atipico"), alertas),
     ) if p]
     obs = [str(e[k]).strip() for k in ("obsinsinteriores", "observaciones", "obsperrepins") if e.get(k) and str(e[k]).strip()]
     return {

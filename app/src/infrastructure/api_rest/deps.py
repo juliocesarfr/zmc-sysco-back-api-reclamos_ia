@@ -237,7 +237,7 @@ async def requerir_token_emapa(request: Request) -> str:
     if not token:
         raise HTTPException(
             status_code=401,
-            detail="Falta el token de EMAPA en el header Authorization.",
+            detail="Falta el token de sesión en el header Authorization.",
         )
     return token
 

@@ -11,7 +11,7 @@ validado_por: pendiente
 
 ## Instrucciones
 
-Eres un extractor de datos de informes técnicos operacionales de EMAPA.
+Eres un extractor de datos de informes técnicos operacionales de [[EMPRESA]].
 Lee el informe y devuelve SOLO un objeto JSON con estas claves:
 - "horario": {"valor": texto del horario de abastecimiento del sector o null,
   "continuo": true si el servicio es de 24 horas, false si llega solo en ciertas

@@ -6,7 +6,7 @@ from typing import get_args, get_type_hints
 import pandas as pd
 
 from app.src.core.model.targeta_lecturas import TargetaLecturas, LecturaMensual
-from app.src.core.model.indicadores.targeta_lecturas_indicadores import INDICADORES_TARJETA_LECTURA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 from app.src.application.services.pre_proces.df_utils import df_a_registros, agregar_traducciones
 from app.src.application.services.pre_proces.ventana_utils import calcular_ventana
@@ -83,6 +83,7 @@ class PreTargetaLecturasService:
             return TargetaLecturas(), pd.DataFrame(columns=COLUMNAS)
 
         df_raw = pd.DataFrame(registros)
+        tablas = codigos_del_caso().indicadores_tarjeta_lectura
 
         def _primer(col: str) -> str | None:
             if col in df_raw.columns and df_raw[col].notna().any():
@@ -143,9 +144,9 @@ class PreTargetaLecturasService:
             # a él, '<campo>_texto' con la traducción legible, para que el
             # frontend pueda mostrar el texto y, si quiere, el código original.
             registros=agregar_traducciones(df_a_registros(df), {
-                "estadoservicio": INDICADORES_TARJETA_LECTURA["estadoservicio"],
-                "estadomed": INDICADORES_TARJETA_LECTURA["estadomed"],
-                "estadolectura": INDICADORES_TARJETA_LECTURA["estadolectura"],
+                "estadoservicio": tablas["estadoservicio"],
+                "estadomed": tablas["estadomed"],
+                "estadolectura": tablas["estadolectura"],
             }),
             **indicadores,
         )
@@ -159,6 +160,7 @@ class PreTargetaLecturasService:
         aparece una sola vez con todas sus fechas, en lugar de repetirse por mes.
         """
         registros = df.to_dict("records")
+        tablas = codigos_del_caso().indicadores_tarjeta_lectura
         # concepto -> lista de fechas MM/AAAA en que ocurrió
         consumo_grp: dict[str, list[str]] = {}
         lectura_grp: dict[str, list[str]] = {}
@@ -184,7 +186,7 @@ class PreTargetaLecturasService:
             estado_lec = str(r["estadolectura"]) if pd.notna(r.get("estadolectura")) else None
             es_problema_lec = bool(estado_lec) and estado_lec not in ESTADOS_LECTURA_NO_PROBLEMA
             if es_problema_lec:
-                detalle = INDICADORES_TARJETA_LECTURA["estadolectura"].get(estado_lec, f"cód {estado_lec}")
+                detalle = tablas["estadolectura"].get(estado_lec, f"cód {estado_lec}")
                 grupo = consumo_grp if estado_lec in ESTADOS_LECTURA_CONSUMO else lectura_grp
                 _add(grupo, detalle.capitalize(), fecha)
 
@@ -206,12 +208,12 @@ class PreTargetaLecturasService:
             estado_serv = str(r["estadoservicio"]) if pd.notna(r.get("estadoservicio")) else None
             if estado_serv and estado_serv != ESTADO_SERVICIO_ACTIVO:
                 # El texto oficial ya menciona "SERVICIO", no anteponemos prefijo.
-                detalle = INDICADORES_TARJETA_LECTURA["estadoservicio"].get(estado_serv, f"cód {estado_serv}")
+                detalle = tablas["estadoservicio"].get(estado_serv, f"cód {estado_serv}")
                 _add(servicio_grp, detalle, fecha)
             estado_med = str(r["estadomed"]) if pd.notna(r.get("estadomed")) else None
             if estado_med and estado_med != ESTADO_MEDIDOR_OK:
                 # Prefijo "medidor:" para distinguirlo del hallazgo de servicio.
-                detalle = INDICADORES_TARJETA_LECTURA["estadomed"].get(estado_med, f"cód {estado_med}")
+                detalle = tablas["estadomed"].get(estado_med, f"cód {estado_med}")
                 _add(servicio_grp, f"medidor: {detalle}", fecha)
 
             # --- Observaciones de lectura -------------------------------------

@@ -333,7 +333,7 @@ class TodosLosPasosUsanElConstructorTest(unittest.TestCase):
         self.assertIn("paso.conciliacion@", llamada["skill_version"])
 
     def test_resolucion_lleva_los_datos_del_caso_en_el_usuario(self):
-        from app.src.application.usecase.pasos.resolucion import CIERRE_LEGAL, PasoResolucion
+        from app.src.application.usecase.pasos.resolucion import PasoResolucion, cierre_legal
         informe = _informe("R-res")
         informe.veredicto, informe.conclusion = "FUNDADO", "CONCLUSION X"
         router = RouterCaptura("QUE, ...")
@@ -343,7 +343,7 @@ class TodosLosPasosUsanElConstructorTest(unittest.TestCase):
         self.assertIn("SE DECLARA FUNDADO", system)
         self.assertIn("CONCLUSION X", usuario)
         self.assertIn("13 DE NOVIEMBRE DEL 2026", usuario)
-        self.assertTrue(salida["resolucion"].endswith(CIERRE_LEGAL))
+        self.assertTrue(salida["resolucion"].endswith(cierre_legal(informe)))
         self.assertEqual(self.registro.llamadas[0]["codreclamo"], "R-res")
 
     def test_objetivos_y_extractor_operacional_registran_su_paso(self):

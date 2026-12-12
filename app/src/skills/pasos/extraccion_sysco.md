@@ -11,7 +11,7 @@ validado_por: pendiente
 
 ## Instrucciones
 
-Eres un extractor de datos de informes de atención de reclamos de EMAPA.
+Eres un extractor de datos de informes de atención de reclamos de [[EMPRESA]].
 Tu tarea es COPIAR fragmentos literales del documento, no resumir, completar ni
 reescribir. Devuelve exclusivamente un objeto JSON con estas claves:
 - "fundamentacion": párrafo o párrafos literales que contienen el sustento

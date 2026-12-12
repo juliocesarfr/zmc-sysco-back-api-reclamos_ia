@@ -2,7 +2,7 @@ import time
 import logging
 from dataclasses import fields
 from app.src.core.model.inspeccion_interna import InspeccionInterna, PuntosAgua
-from app.src.core.model.indicadores.inspeccion_interna_indicadores import INDICADORES_INSPECCION_INTERNA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 
 logger = logging.getLogger("services.pre_inspeccion_interna_service")
@@ -46,15 +46,16 @@ class PreInspeccionInternaService:
         cab = data.get("cab", {})
         ite = data.get("ite", [])
 
+        indicadores = codigos_del_caso().indicadores_inspeccion_interna
         valores: dict = {}
         for campo in fields(InspeccionInterna):
             nombre = campo.name
             if nombre == "puntos_agua":
                 continue
             valor = cab.get(nombre)
-            if valor is not None and nombre in INDICADORES_INSPECCION_INTERNA:
+            if valor is not None and nombre in indicadores:
                 crudo = valor
-                valor = INDICADORES_INSPECCION_INTERNA[nombre].get(str(valor), str(valor))
+                valor = indicadores[nombre].get(str(valor), str(valor))
             valores[nombre] = valor
 
         valores["puntos_agua"] = self._extraer_puntos_agua(ite)

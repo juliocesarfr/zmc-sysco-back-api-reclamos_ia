@@ -2,7 +2,7 @@ import time
 import logging
 from dataclasses import fields
 from app.src.core.model.inspeccion_externa import InspeccionExterna
-from app.src.core.model.indicadores.inspeccion_externa_indicadores import INDICADORES_INSPECCION_EXTERNA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 
 logger = logging.getLogger("services.pre_inspeccion_externa_service")
@@ -43,11 +43,12 @@ class PreInspeccionExternaService:
         """Filtra los campos relevantes (definidos por la entidad), traduce los
         códigos de EMAPA y construye la entidad de dominio."""
         cab = (json_raw or {}).get("data", {}).get("cab", {})
+        indicadores = codigos_del_caso().indicadores_inspeccion_externa
         valores: dict[str, str | None] = {}
         for campo in fields(InspeccionExterna):
             nombre = campo.name
             valor = cab.get(nombre)
-            if valor is not None and nombre in INDICADORES_INSPECCION_EXTERNA:
-                valor = INDICADORES_INSPECCION_EXTERNA[nombre].get(str(valor), str(valor))
+            if valor is not None and nombre in indicadores:
+                valor = indicadores[nombre].get(str(valor), str(valor))
             valores[nombre] = valor
         return InspeccionExterna(**valores)

@@ -7,13 +7,13 @@ no acreditan por sí solos todos los requisitos del artículo 92.1.
 import re
 import unicodedata
 
-from app.src.core.model.indicadores.targeta_lecturas_indicadores import INDICADORES_TARJETA_LECTURA
+from app.src.application.services.codigos_eps import codigos_del_caso
 
 
-def categoria_normalizada(valor):
+def categoria_normalizada(valor, eps_codigo=None):
     texto = str(valor or "").strip().upper()
     if re.fullmatch(r"\d+(?:\.0+)?", texto):
-        texto = INDICADORES_TARJETA_LECTURA["catetar"].get(texto.split(".")[0].zfill(3), "")
+        texto = codigos_del_caso(eps_codigo).indicadores_tarjeta_lectura["catetar"].get(texto.split(".")[0].zfill(3), "")
     texto = "".join(c for c in unicodedata.normalize("NFD", texto)
                     if unicodedata.category(c) != "Mn")
     return " ".join(texto.split()) or None
@@ -45,13 +45,13 @@ def categoria_del_periodo(informe, periodo):
                 except (KeyError, TypeError, ValueError):
                     continue
             if filas:
-                categorias = {categoria_normalizada(r.get("catetar")) for r in filas}
+                categorias = {categoria_normalizada(r.get("catetar"), informe.eps_codigo) for r in filas}
                 categoria = next(iter(categorias)) if len(categorias) == 1 else None
                 return {"categoria": categoria, "clase": clase_categoria(categoria),
                         "fuente_categoria": "record_facturacion.registros.catetar",
                         "categoria_en_conflicto": len(categorias) > 1}
         if b.medio_id == "tarjeta_lectura":
-            categoria = categoria_normalizada(entidad.get("categoria"))
+            categoria = categoria_normalizada(entidad.get("categoria"), informe.eps_codigo)
             if categoria:
                 cabeceras.append(categoria)
     categorias = set(cabeceras)

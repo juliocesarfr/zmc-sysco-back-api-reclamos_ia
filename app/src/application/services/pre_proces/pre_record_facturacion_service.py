@@ -7,7 +7,7 @@ from typing import get_args, get_type_hints
 import pandas as pd
 
 from app.src.core.model.record_facturacion import RecordFacturacion, RegistroFacturacion
-from app.src.core.model.indicadores.targeta_lecturas_indicadores import INDICADORES_TARJETA_LECTURA
+from app.src.application.services.codigos_eps import codigos_del_caso
 from app.src.application.ports.emapa_api_port import PuertoEmapaAPI
 from app.src.application.services.pre_proces.df_utils import df_a_registros, agregar_traducciones
 from app.src.application.services.pre_proces.ventana_utils import calcular_ventana
@@ -15,19 +15,15 @@ from app.src.application.services.pre_proces.ventana_utils import calcular_venta
 
 logger = logging.getLogger("services.pre_record_facturacion_service")
 
-# Forma de facturación por código tipopromedio (reutiliza el dominio de la tarjeta).
-FORMAS = INDICADORES_TARJETA_LECTURA["tipopromedio"]  # {"0": "MEDIDO", "1": "ASIGNADO", "2": "PROMEDIADO"}
 TIPO_MEDIDO = "0"  # facturado por lectura real
-# Categoría tarifaria: código catetar -> nombre (DOMESTICO, COMERCIAL, …).
-CATETAR = INDICADORES_TARJETA_LECTURA["catetar"]
 
 
-def _traducir_categoria(cod) -> str | None:
+def _traducir_categoria(cod, categorias: dict) -> str | None:
     """Traduce el código catetar (p.ej. '015' o '15.0') a su nombre."""
     if cod is None:
         return None
     c = str(cod).strip().split(".")[0]
-    return CATETAR.get(c) or CATETAR.get(c.zfill(3))
+    return categorias.get(c) or categorias.get(c.zfill(3))
 
 COLUMNAS = [f.name for f in fields(RegistroFacturacion)]
 _HINTS = get_type_hints(RegistroFacturacion)
@@ -117,10 +113,11 @@ class PreRecordFacturacionService:
         # Cada fila trae el código crudo (p.ej. tipopromedio="0") y, junto a él,
         # '<campo>_texto' con la traducción legible, para que el frontend pueda
         # mostrar el texto y, si quiere, el código original.
+        tablas = codigos_del_caso().indicadores_tarjeta_lectura
         registros = agregar_traducciones(df_a_registros(df), {
-            "tipopromedio": FORMAS,
-            "catetar": CATETAR,
-            "estadoservicio": INDICADORES_TARJETA_LECTURA["estadoservicio"],
+            "tipopromedio": tablas["tipopromedio"],
+            "catetar": tablas["catetar"],
+            "estadoservicio": tablas["estadoservicio"],
         })
         record = RecordFacturacion(registros=registros, **indicadores)
         return record, df
@@ -147,13 +144,14 @@ class PreRecordFacturacionService:
         d["esMedido"] = d["tipopromedio"] == TIPO_MEDIDO
         d = d.sort_values(["anio", "mes"]).reset_index(drop=True)
 
-        forma_predominante = FORMAS.get(d["tipopromedio"].mode().iloc[0])
+        tablas = codigos_del_caso().indicadores_tarjeta_lectura
+        forma_predominante = tablas["tipopromedio"].get(d["tipopromedio"].mode().iloc[0])
 
         # Categoría tarifaria predominante (traducida de su código).
         categoria = None
         if "catetar" in d.columns and d["catetar"].notna().any():
             catetar_crudo = d["catetar"].dropna().mode().iloc[0]
-            categoria = _traducir_categoria(catetar_crudo)
+            categoria = _traducir_categoria(catetar_crudo, tablas["catetar"])
             logger.info(
                 "[PRE_RECORD_FACTURACION] categoria: catetar_crudo=%r -> %r", catetar_crudo, categoria,
             )
